@@ -1,0 +1,2746 @@
+AI具身智能灵巧手项目笔记
+环境搭建
+1.1 CubeIDE搭建
+CubeIDE环境搭建.pdf
+1.2 conda&pycharm环境搭建
+conda&pycharm环境搭建.pdf
+1.3 搭建CubeIDE硬件环境问题及解决
+问题1：有中文路径的问题
+解决：
+查看软件包放的位置是否为中文路径，若是，将软件包移动到其他非中文路径进行安装。
+查看用户名是否为中文路径，若是，需要修改环境变量到TEMP和TMP，再进行安装。
+项目基本框架流程
+硬件代码烧写流程
+硬件开发好可执行文件：(开发硬件功能)   采用烧写方式：串口
+将这个可执行文件烧写到硬件设备上，硬件可以进行动作：串口烧写软件
+烧写软件：
+简单提供了一个上位机手动控制的软件：(开发手势识别端)
+将图中串口接线和电脑连接识别：
+打开mcuisp软件：找到对应的COM口
+硬件：
+烧写成功。再将跳线帽插回去，然后按下复位键。成功。
+AI端运行起来
+4.1. 配置pycharm的运行环境
+配置python解析器，以及需要用到的支持库。
+打包成功：
+将gesture放到conda环境中。
+搜索Anaconda Prompt并打开；
+输入conda activate gesture激活环境
+4.2 pycharm搭建工程
+打开pycharm
+新建工程
+指定工程存放的位置
+工程创建成功，编译器配置成功。
+修改为自己的端口：
+import cv2  # 导入 OpenCV，用于摄像头读取、画图等功能import mediapipe as mp  # 导入 MediaPipe，用于手部21个关键点检测import math  # 数学库，用于计算两点距离import serial  # 串口对接import sys  # 系统函数# -------------------------------# 初始化 MediaPipe 组件# -------------------------------mp_hands = mp.solutions.hands  # Hands 模块入口hands = mp_hands.Hands(  # 创建手部识别对象（默认配置即可）    static_image_mode=False,    max_num_hands=1,    min_detection_confidence=0.7,    min_tracking_confidence=0.7)mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点连线# 十六进制串口指令模板，用来控制机械臂。CONTROL_ROBOTIC_ARM_GRAB_DATA = "555505060{}0100"# -------------------------------# MediaPipe 关键点编号（固定）## 手部一共有 21 个关键点：# 0   = 手腕（wrist）# 1-4 = 拇指从根到指尖# 5-8 = 食指从根到指尖# 9-12 = 中指# 13-16 = 无名指# 17-20 = 小指# -------------------------------# 分别对应五根手指的指尖 landmark 索引# 拇指      食指          中指       无名指       小拇指thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20# ---------------------------------------# 计算两个 landmark 点之间的直线距离# a、b 是 21 个关键点之一（包含 x,y,z）# ---------------------------------------def dist(a, b):    # math.hypot(dx, dy) 等价 sqrt(dx*dx + dy*dy)    return math.hypot(a.x - b.x, a.y - b.y)# --------------------------------------------------------# 获取五根手指的伸直/弯曲状态，返回 5 个数（1=伸直，0=弯曲）# 参数 lm = 21 个关键点列表# --------------------------------------------------------def get_finger_state(lm):    fingers = []    # -------------------------    # 判断拇指是否伸直    #    # 拇指是水平伸展的，判断 x 坐标即可：    # 人右手：拇指伸直时 x_tip < x_pip    # -------------------------    fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)    # -------------------------    # 判断其他四指：食指、中指、无名指、小指    #    # 这些手指是垂直向上伸直，    # 所以用 y 坐标判断：    #   指尖 y < 第二关节 y  → 手指伸直    #    # 因为图像坐标 y 越小越靠上    # -------------------------    tips = [index_tip, middle_tip, ring_tip, pinky_tip]    for t in tips:        # t     = 指尖        # t - 2 = 该指向下数第二个关节（PIP 关节）        fingers.append(lm[t].y < lm[t - 2].y)    return fingers  # 返回例如 [1,1,0,0,0]# -------------------------------------------------------# 根据手指伸直情况 + 关键点距离 判断 1~10 手势数字# f  = 5 个手指状态 [拇指, 食指, 中指, 无名指, 小指]# lm = 21 个关键点，用于几何位置辅助判断# -------------------------------------------------------def classify_number(f, lm):    cnt = sum(f)  # 有多少根手指伸直（1 = 伸直）    # ------------- 基础判断（常规数字）--------------    if f == [0, 1, 0, 0, 0]:        return "1"  # 食指独立    if f == [0, 1, 1, 0, 0]:        return "2"  # 食 + 中，和平手势 ✌    # -------------------------------------------------    # 数字 3 和 7 特别容易混淆：    # 3：拇指 + 食指 + 中指 伸直    # 7：食指 + 中指 贴得很近（接近并拢）    #   → 用指尖之间的距离判断    # -------------------------------------------------    if f == [1, 1, 1, 0, 0]:        # 如果食指中指距离 < 0.08，说明两指几乎并拢 → 7        if dist(lm[index_tip], lm[middle_tip]) < 0.08:            return "7"        return "3"  # 否则就是 3    if f == [0, 1, 1, 1, 1]:        return "4"  # 除拇指外全部伸直    if f == [1, 1, 1, 1, 1]:        return "5"  # 五指全伸 = 数字 5    if f == [1, 0, 0, 0, 1]:        return "6"  # 拇指 + 小指（电话手势 ）    if f == [1, 1, 0, 0, 0]:        return "8"  # 拇指 + 食指（比“八”）    # ----------------- 特殊数字判断 ------------------    # 数字 9：食指弯，其它大部分也弯，像钩    if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 0:        return "9"    # 数字 10：拳头（没有手指伸直）    if cnt == 0:        return "10"    return "0"  # 无法识别则返回空字符串# -----------------------------# 打开摄像头，0 = 默认摄像头# -----------------------------cap = cv2.VideoCapture(0)# 初始化串口：根据自己实际的串口号以及波特率填写my_serial = serial.Serial("COM4", 115200)# 判断端口是否打开成功if not my_serial.isOpen():    print("设备连接失败...")    sys.exit(1)# 记录上次的手势，和下一次比较。若是相同手势则不发送给设备last_gesture = ""while cap.isOpened():    # ret表示是否读取一帧图像 frame读取到的图像    ret, frame = cap.read()    if not ret:        continue    # 将图像由BGR转换为RGB    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)    # 图像检测    results = hands.process(rgb_frame)    if results.multi_hand_landmarks:        for hand_landmarks in results.multi_hand_landmarks:            # 绘制关键点和连接线            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)            # 检测手势的置信度            if results.multi_handedness:                # 检测左手还是右手                hand_label = results.multi_handedness[0].classification[0].label                # 检测置信度                hand_score = results.multi_handedness[0].classification[0].score                # 处理置信度高于70%的情况                if hand_score > 0.7:                    # 获取手指状态                    finger_status = get_finger_state(hand_landmarks.landmark)                    # 识别手势                    gesture = classify_number(finger_status, hand_landmarks.landmark)                    # 显示识别结果和置信度                    cv2.putText(frame, f"Gesture: {gesture}", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)                    cv2.putText(frame, f"Confidence: {hand_score:.2f}", (50, 100), cv2.FONT_HERSHEY_SIMPLEX, 1,                                (0, 255, 0), 2)                    # 当手势识别和上一次不同时才发送给设备                    if gesture == last_gesture:                        continue                    last_gesture = gesture                    if gesture == "10":                        gesture = "A"                    # 把手势转换成串口要发送的十六进制指令（十六进制字节流）                    byte_stream = bytes.fromhex(CONTROL_ROBOTIC_ARM_GRAB_DATA.format(gesture))                    # 将字节流通过串口发送给机械臂                    bytes_written = my_serial.write(byte_stream)                    print(f"手势:{gesture}")                    print(f"成功写入{bytes_written}字节:[{byte_stream.hex()}]到串口")                else:                    # 置信度不够                    cv2.putText(frame, "Gesture: Unknown (Low Confidence)", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1,                                (0, 0, 255), 2)            else:                # 显示识别结果                cv2.putText(frame, f"recognition err:", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)    # 显示图像    cv2.imshow("Hand Gesture", frame)    # 按”q“退出    if cv2.waitKey(1) & 0xFF == ord('q'):        breakcap.release()cv2.destroyAllWindows()
+import cv2  # 导入 OpenCV，用于摄像头读取、画图等功能
+import mediapipe as mp  # 导入 MediaPipe，用于手部21个关键点检测
+import math  # 数学库，用于计算两点距离
+import serial  # 串口对接
+import sys  # 系统函数
+# -------------------------------
+# 初始化 MediaPipe 组件
+# -------------------------------
+mp_hands = mp.solutions.hands  # Hands 模块入口
+hands = mp_hands.Hands(  # 创建手部识别对象（默认配置即可）
+static_image_mode=False,
+max_num_hands=1,
+min_detection_confidence=0.7,
+min_tracking_confidence=0.7
+)
+mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点连线
+# 十六进制串口指令模板，用来控制机械臂。
+CONTROL_ROBOTIC_ARM_GRAB_DATA = "555505060{}0100"
+# -------------------------------
+# MediaPipe 关键点编号（固定）
+#
+# 手部一共有 21 个关键点：
+# 0   = 手腕（wrist）
+# 1-4 = 拇指从根到指尖
+# 5-8 = 食指从根到指尖
+# 9-12 = 中指
+# 13-16 = 无名指
+# 17-20 = 小指
+# -------------------------------
+# 分别对应五根手指的指尖 landmark 索引
+# 拇指      食指          中指       无名指       小拇指
+thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20
+# ---------------------------------------
+# 计算两个 landmark 点之间的直线距离
+# a、b 是 21 个关键点之一（包含 x,y,z）
+# ---------------------------------------
+def dist(a, b):
+# math.hypot(dx, dy) 等价 sqrt(dx*dx + dy*dy)
+return math.hypot(a.x - b.x, a.y - b.y)
+# --------------------------------------------------------
+# 获取五根手指的伸直/弯曲状态，返回 5 个数（1=伸直，0=弯曲）
+# 参数 lm = 21 个关键点列表
+# --------------------------------------------------------
+def get_finger_state(lm):
+fingers = []
+# -------------------------
+# 判断拇指是否伸直
+#
+# 拇指是水平伸展的，判断 x 坐标即可：
+# 人右手：拇指伸直时 x_tip < x_pip
+# -------------------------
+fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)
+# -------------------------
+# 判断其他四指：食指、中指、无名指、小指
+#
+# 这些手指是垂直向上伸直，
+# 所以用 y 坐标判断：
+#   指尖 y < 第二关节 y  → 手指伸直
+#
+# 因为图像坐标 y 越小越靠上
+# -------------------------
+tips = [index_tip, middle_tip, ring_tip, pinky_tip]
+for t in tips:
+# t     = 指尖
+# t - 2 = 该指向下数第二个关节（PIP 关节）
+fingers.append(lm[t].y < lm[t - 2].y)
+return fingers  # 返回例如 [1,1,0,0,0]
+# -------------------------------------------------------
+# 根据手指伸直情况 + 关键点距离 判断 1~10 手势数字
+# f  = 5 个手指状态 [拇指, 食指, 中指, 无名指, 小指]
+# lm = 21 个关键点，用于几何位置辅助判断
+# -------------------------------------------------------
+def classify_number(f, lm):
+cnt = sum(f)  # 有多少根手指伸直（1 = 伸直）
+# ------------- 基础判断（常规数字）--------------
+if f == [0, 1, 0, 0, 0]:
+return "1"  # 食指独立
+if f == [0, 1, 1, 0, 0]:
+return "2"  # 食 + 中，和平手势 ✌
+# -------------------------------------------------
+# 数字 3 和 7 特别容易混淆：
+# 3：拇指 + 食指 + 中指 伸直
+# 7：食指 + 中指 贴得很近（接近并拢）
+#   → 用指尖之间的距离判断
+# -------------------------------------------------
+if f == [1, 1, 1, 0, 0]:
+# 如果食指中指距离 < 0.08，说明两指几乎并拢 → 7
+if dist(lm[index_tip], lm[middle_tip]) < 0.08:
+return "7"
+return "3"  # 否则就是 3
+if f == [0, 1, 1, 1, 1]:
+return "4"  # 除拇指外全部伸直
+if f == [1, 1, 1, 1, 1]:
+return "5"  # 五指全伸 = 数字 5
+if f == [1, 0, 0, 0, 1]:
+return "6"  # 拇指 + 小指（电话手势 ）
+if f == [1, 1, 0, 0, 0]:
+return "8"  # 拇指 + 食指（比“八”）
+# ----------------- 特殊数字判断 ------------------
+# 数字 9：食指弯，其它大部分也弯，像钩
+if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 0:
+return "9"
+# 数字 10：拳头（没有手指伸直）
+if cnt == 0:
+return "10"
+return "0"  # 无法识别则返回空字符串
+# -----------------------------
+# 打开摄像头，0 = 默认摄像头
+# -----------------------------
+cap = cv2.VideoCapture(0)
+# 初始化串口：根据自己实际的串口号以及波特率填写
+my_serial = serial.Serial("COM4", 115200)
+# 判断端口是否打开成功
+if not my_serial.isOpen():
+print("设备连接失败...")
+sys.exit(1)
+# 记录上次的手势，和下一次比较。若是相同手势则不发送给设备
+last_gesture = ""
+while cap.isOpened():
+# ret表示是否读取一帧图像 frame读取到的图像
+ret, frame = cap.read()
+if not ret:
+continue
+# 将图像由BGR转换为RGB
+rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+# 图像检测
+results = hands.process(rgb_frame)
+if results.multi_hand_landmarks:
+for hand_landmarks in results.multi_hand_landmarks:
+# 绘制关键点和连接线
+mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+# 检测手势的置信度
+if results.multi_handedness:
+# 检测左手还是右手
+hand_label = results.multi_handedness[0].classification[0].label
+# 检测置信度
+hand_score = results.multi_handedness[0].classification[0].score
+# 处理置信度高于70%的情况
+if hand_score > 0.7:
+# 获取手指状态
+finger_status = get_finger_state(hand_landmarks.landmark)
+# 识别手势
+gesture = classify_number(finger_status, hand_landmarks.landmark)
+# 显示识别结果和置信度
+cv2.putText(frame, f"Gesture: {gesture}", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+cv2.putText(frame, f"Confidence: {hand_score:.2f}", (50, 100), cv2.FONT_HERSHEY_SIMPLEX, 1,
+(0, 255, 0), 2)
+# 当手势识别和上一次不同时才发送给设备
+if gesture == last_gesture:
+continue
+last_gesture = gesture
+if gesture == "10":
+gesture = "A"
+# 把手势转换成串口要发送的十六进制指令（十六进制字节流）
+byte_stream = bytes.fromhex(CONTROL_ROBOTIC_ARM_GRAB_DATA.format(gesture))
+# 将字节流通过串口发送给机械臂
+bytes_written = my_serial.write(byte_stream)
+print(f"手势:{gesture}")
+print(f"成功写入{bytes_written}字节:[{byte_stream.hex()}]到串口")
+else:
+# 置信度不够
+cv2.putText(frame, "Gesture: Unknown (Low Confidence)", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1,
+(0, 0, 255), 2)
+else:
+# 显示识别结果
+cv2.putText(frame, f"recognition err:", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+# 显示图像
+cv2.imshow("Hand Gesture", frame)
+# 按”q“退出
+if cv2.waitKey(1) & 0xFF == ord('q'):
+break
+cap.release()
+cv2.destroyAllWindows()
+硬件开发
+芯片：STM32F103RBT6
+型号不同，硬件集成电路不同，芯片支持包不同。
+这次我们使用的硬件开发平台是ST 公司提供CubeIDE平台。集成了CubeMX快速搭建硬件工程和Keil写代码软件到一起进行开发了。提高开发效率。
+需要配置Cubeide支持这个芯片型号，支持包如下：
+5.1 导入芯片支持包
+打开软件。右击管理员身份打开
+搭建工程存放的位置，launch打开
+进行本地支持包导入
+导入成功
+5.2 创建新工程
+1.创建一个新的工程
+2.选择目标芯片型号
+3.点击next
+4.点击next，修改依赖版本
+配置芯片属性
+1》配置工程引脚功能生成独立.c或.h文件
+2》配置时钟
+时钟作用，时钟如何产生？
+选择使用外部时钟：
+3》配置时钟树：设置时钟频率为72MHZ
+面试：本次项目中时钟频率为多少？作用是什么？
+时钟频率决定了cpu处理程序指令的速度。运行一条指令所花费的时间是 1/时钟频率 s
+ctrl+s保存生成工程，一路yes
+编译这个空工程是否创建成功，点击编译。如下成功：
+5.3 硬件外设开发
+stm32：是处理器 mcu 微型处理器    cpu：windows，叫中央处理器
+外部设备：蜂鸣器、按键、灯、lcd（显示屏）、手(舵机)、传感器。
+写程序在stm32上运行控制外部设备。
+不同外设需要使用不同的单片机开发技术控制。
+5.3 单片机开发技术
+5.3.1.GPIO技术
+是通用的输入输出引脚接口，可以输入或输出电信号(高低电平0、1)。
+GPIO（general purpose input output）      通用的输入输出接口通用输入输出接口GPIO是嵌入式系统、单片机开发过程中最常用的接口，用户可以通过编程灵活的对接口进行控制，实现对电路板上LED、数码管、按键等常用设备控制驱动，也可以作为串口的数据收发管脚，或AD的接口等复用功能使用。其作用和功能是非常重要的。
+GPIO（general purpose input output）      通用的输入输出接口
+通用输入输出接口GPIO是嵌入式系统、单片机开发过程中最常用的接口，用户可以通过编程灵活的对接口进行控制，实现对电路板上LED、数码管、按键等常用设备控制驱动，也可以作为串口的数据收发管脚，或AD的接口等复用功能使用。其作用和功能是非常重要的。
+GP：引脚
+I：input输入(采集：按键、红外传感器)
+O: output输出(控制：灯、风扇，电视)
+GPIO引脚分类：ABCDE  -  PA0-PA15  PB0-PB15  PC0-PC15
+实验1：灯控实现
+实验步骤：
+分析外设工作原理(需要用单片机那种技术控制这个外设)，通过外设的集成电路。
+“丝印“
+LED1 网络标号，相同是连接到一起的。
+二极管特性：单向导通，逆向截止。
+根据高低电平形成电压差，有电压差就会产生电流，即需要LED1位置为一个低电平。
+电路中LED1为网络编号，网络标号相同说明电路是连接到一起的。即可以找到LED1连接到了电路的那个位置。
+查看芯片控制引脚
+由外设工作原理分析可知：PB9可配置功能为输出功能，并且输出一个低电平。led灯就可以亮了，能输出高低电平需要配置单片机开发技术为GPIO。
+配置引脚功能
+ctrl+s生成工程
+自动生成PB9引脚属性设置代码如下：
+5》根据场景设计灯的逻辑控制.
+场景要求：实现灯闪烁亮灭200ms
+main函数中核心代码：
+函数介绍
+HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);功能：给指定的引脚写电平参数：         GPIOB，GPIO_PIN_9：  PB9         GPIOB，GPIO_PIN_8：  PB8         GPIOC，GPIO_PIN_7:   PC7               GPIO_PIN_RESET:   代表0，表示低电平         GPIO_PIN_SET:   代表1，表示高电平
+HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
+功能：给指定的引脚写电平
+参数：
+GPIOB，GPIO_PIN_9：  PB9
+GPIOB，GPIO_PIN_8：  PB8
+GPIOC，GPIO_PIN_7:   PC7
+GPIO_PIN_RESET:   代表0，表示低电平
+GPIO_PIN_SET:   代表1，表示高电平
+实验2：按键控制灯
+实验步骤
+1》查看按键集成电路图，进行电路分析
+2》核心板控制引脚为
+通过电路分析PC0引脚采集到一个低电平即S1按键按下。
+3》配置CubeIDE对应引脚功能为GPIO输入功能。
+4》ctrl+s生成工程。
+5》根据逻辑实现核心代码。
+场景逻辑：按键控制灯开关。
+5.2 中断系统
+5.2.1 什么是中断
+在处理中，中断相当于对于突发事件的处理过程。
+在遇到内部/外部的紧急事件需要处理时，暂时中止当前的程序，转而去处理紧急事件，待紧急事件处理完成后，在返回被打断的程序继续执行。
+中断提高单片机对于突发事件的处理能力，实现程序的并行化，进而提高CPU的工作效率。
+5.2.2 中断的触发方式
+边缘触发 － 本次上升沿触发
+上升沿
+下降沿
+双边沿触发
+×水平触发
+高电平
+低电平
+5.2.3 按键中断(外部中断)实验
+利用按键中断实现灯控制，解决循环判断耗费资源等问题，提高效率。
+1》使能中断，配置外部中断机制，PC0控制硬件。
+2》中断触发方式
+3》ctrl+s保存时生成工程
+4》分析：当中断到达，打断主程序，执行另一段代码功能（中断回调函数中定义功能代码），找到中断回调函数重定义功能。
+回调函数：
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+核心代码实现
+中断回调函数功能定义：
+/* USER CODE BEGIN 0 *///1.按键中断回调函数void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){if(GPIO_Pin == GPIO_PIN_0)//pc0产生的中断{HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);}}/* USER CODE END 0 */
+/* USER CODE BEGIN 0 */
+//1.按键中断回调函数
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+if(GPIO_Pin == GPIO_PIN_0)//pc0产生的中断
+{
+HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);
+}
+}
+/* USER CODE END 0 */
+main主函数：删除判断按键控制部分代码.
+5.3 定时器
+定时器需要结合中断机制使用，定时时间到产生一次中断，跳转到一个中断处理函数执行代码。
+定时器的要素：
+1. 定时时间
+定时器类型(定闹钟，定执行一次的闹钟和定一个周期性闹钟)
+定时时间到了处理的事件
+5.3.1定时器介绍
+在STM32系列微控制器中，定时器（Timer）是一个重要的硬件模块，用于生成定时、计数和测量等功能。它们通常用于实现周期性任务、PWM输出、捕获外部事件等应用。
+在CubeIDE中可以找到Timers，点击后可以查看到具体定时器：
+定时器就像闹钟，定时时间到，也就是闹钟响，比如我们可能就从睡觉变成了起床洗漱，就打断了睡觉的状态，完成其他的事情或功能。在单片机中打断正在做的事情，去完成其他事情，然后回来继续做被打断的事情，这种叫中断。
+中断：
+预分频系数Prescaler：72/72 = 1MHZ    该值用于将输入时钟（定时器时钟）预分频，以减少定时器的计数频率。如果你的时钟主频是72MHz，如果不使用预分频，定时器每秒会计数72M次。但如果你将预分频系数设置为71，那么定时器的计数速度将变为1MHz，即每秒计数1M次。计数周期Period \ 自动重装载寄存器值Autoreload Register：     该值决定了定时器计数器的最大值，当计数器达到该值时将重新加载，从而实现定时的重复性。时钟主频：    定时器的时钟源频率，具体取决于定时器使用的时钟源，可以是内部时钟也可是外部时钟。定时时间（s）= ((预分频系数 + 1) × (自动重装载寄存器值 + 1)) / 时钟频率（72MHZ）
+预分频系数Prescaler：72/72 = 1MHZ
+该值用于将输入时钟（定时器时钟）预分频，以减少定时器的计数频率。
+如果你的时钟主频是72MHz，如果不使用预分频，定时器每秒会计数72M次。但如果你将预分频系数设置为71，那么定时器的计数速度将变为1MHz，即每秒计数1M次。
+计数周期Period \ 自动重装载寄存器值Autoreload Register：
+该值决定了定时器计数器的最大值，当计数器达到该值时将重新加载，从而实现定时的重复性。
+时钟主频：
+定时器的时钟源频率，具体取决于定时器使用的时钟源，可以是内部时钟也可是外部时钟。
+定时时间（s）= ((预分频系数 + 1) × (自动重装载寄存器值 + 1)) / 时钟频率（72MHZ）
+实验：定时500ms实现灯的控制
+1》设定定时时长
+2》使能定时中断
+3》ctrl+s保存生成工程。
+4》查找定时中断回调函数。
+定时器属于内部中断，需要启动定时器中断。
+HAL_TIM_Base_Start_IT(&htim4);
+HAL_TIM_Base_Start_IT(&htim4);
+定时中断回调函数：
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+定时回调功能代码
+extern TIM_HandleTypeDef htim4;//2.定时中断回调函数void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){if(htim == &htim4){HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);}}/* USER CODE END 0 */
+extern TIM_HandleTypeDef htim4;
+//2.定时中断回调函数
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+if(htim == &htim4)
+{
+HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);
+}
+}
+/* USER CODE END 0 */
+5.4 PWM
+PWM的工作原理   PWM全称为脉冲宽度调制（Pulse Width Modulation），是利用微处理器的数字输出来对模拟电路进行控制的一种技术。它通过改变信号脉冲的宽度来等效获得所需要合成的相应幅值和频率的波形，从而获得控制电路或装置的输出功率或电压。多应用于LED灯亮度调节、电机调速、舵机转角调节等场合。
+PWM的工作原理
+PWM全称为脉冲宽度调制（Pulse Width Modulation），是利用微处理器的数字输出来对模拟电路进行控制的一种技术。它通过改变信号脉冲的宽度来等效获得所需要合成的相应幅值和频率的波形，从而获得控制电路或装置的输出功率或电压。多应用于LED灯亮度调节、电机调速、舵机转角调节等场合。
+面积等效原理：冲量相等而形状不同的窄脉冲加在具有惯性的环节上其效果基本相同
+占空比:是一个脉冲周期内高电平保持的时间与该PWM时钟周期的比值，也就是高电平所占的时间比例。
+如图截取两个周期的信号，该信号周期是10ms。第一个周期高电平保持7ms，低电平保持3ms；第二个周期高电平保持4ms，低电平保持6ms；所以第一个周期的占空比是70%，第二个周期的占空比是40%。举例：使用PWM控制LED调节亮度的电平状态图面积等效原理：输出 = 输入 × 占空比当输入电压为5V：占空比为20%，平均电压就是1V；占空比为50%，平均电压就是2.5V；占空比为75%，平均电压就是3.75V；占空比越大，所得到的平均电压就越大，幅值也就越大；占空比越小，所得到的平均电压就越小，幅值也就越小。
+如图截取两个周期的信号，该信号周期是10ms。
+第一个周期高电平保持7ms，低电平保持3ms；
+第二个周期高电平保持4ms，低电平保持6ms；
+所以第一个周期的占空比是70%，第二个周期的占空比是40%。
+举例：使用PWM控制LED调节亮度的电平状态图
+面积等效原理：输出 = 输入 × 占空比
+当输入电压为5V：
+占空比为20%，平均电压就是1V；
+占空比为50%，平均电压就是2.5V；
+占空比为75%，平均电压就是3.75V；
+占空比越大，所得到的平均电压就越大，幅值也就越大；
+占空比越小，所得到的平均电压就越小，幅值也就越小。
+舵机控制
+标准的PWM舵机有三条控制线，分别为：地线、电源线及PWM信号控制线。
+舵机的控制一般需要一个20ms左右的时基脉冲，输入一个周期性的正弦脉冲信号，这个周期性脉冲信号的高电平时间通常在0.5ms~2.5ms之间。模拟电机需要一直保持周期性的信号才可保持舵机的角度，当失去信号，舵机就不再输出动力。
+控制舵机的信号是周期为20ms的PWM，一个周期的高电平的范围是0.5~2.5ms，其他时间为低电平。
+我们可以用另一种方法来看：前2.5ms是可变化的高低电平，后17.5ms是固定的低电平，只需要控制前2.5ms的电平变化即可。
+实验：实现机械手张开
+实验步骤：
+1》配置20ms周期的定时时间
+中断使能：
+2》查看电路原理图找到6个舵机控制的引脚：
+3》配置控制引脚为GPIO输出功能，并输出低电平。
+设置产生PWM信号驱动舵机，其实就是设置定时时间周期内，改变高电平输出时长，就可以产生PWM信号。配置引脚输出低电平，当定时时间到的时候控制引脚输出高电平并设置高电平输出多长时间，实现占空更改。
+４》ctrl+s保存生成工程。
+写好的舵机驱动的驱动代码导入工程
+将文件分别放入以下工程文件夹。
+在工程中点击编译导入工程。注意查看定时器引脚是那个。
+注释掉main.c中的定时中断回调函数:
+main函数代码逻辑：
+/* USER CODE BEGIN Header *//**  ******************************************************************************  * @file           : main.c  * @brief          : Main program body  ******************************************************************************  * @attention  *  * Copyright (c) 2026 STMicroelectronics.  * All rights reserved.  *  * This software is licensed under terms that can be found in the LICENSE file  * in the root directory of this software component.  * If no LICENSE file comes with this software, it is provided AS-IS.  *  ******************************************************************************  *//* USER CODE END Header *//* Includes ------------------------------------------------------------------*/#include "main.h"#include "tim.h"#include "gpio.h"/* Private includes ----------------------------------------------------------*//* USER CODE BEGIN Includes */#include "PWM.h"/* USER CODE END Includes *//* Private typedef -----------------------------------------------------------*//* USER CODE BEGIN PTD *//* USER CODE END PTD *//* Private define ------------------------------------------------------------*//* USER CODE BEGIN PD *//* USER CODE END PD *//* Private macro -------------------------------------------------------------*//* USER CODE BEGIN PM *//* USER CODE END PM *//* Private variables ---------------------------------------------------------*//* USER CODE BEGIN PV *//* USER CODE END PV *//* Private function prototypes -----------------------------------------------*/void SystemClock_Config(void);/* USER CODE BEGIN PFP *//* USER CODE END PFP *//* Private user code ---------------------------------------------------------*//* USER CODE BEGIN 0 *///按键中断回调函数，当按键按下打断main中执行的代码，跑到这执行中断处理函数，执行//完成再回到main打断的位置继续执行。//按键按下：灯控制引脚输出电平翻转void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){if(GPIO_Pin==GPIO_PIN_0){HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);}}#if 0//定时器中断回调函数。定时时间到打断main执行的函数功能void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim){if(htim==&htim4){HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);}}#endif/* USER CODE END 0 *//**  * @brief  The application entry point.  * @retval int  */int main(void){  /* USER CODE BEGIN 1 */  /* USER CODE END 1 */  /* MCU Configuration--------------------------------------------------------*/  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */  HAL_Init();  /* USER CODE BEGIN Init */  /* USER CODE END Init */  /* Configure the system clock */  SystemClock_Config();  /* USER CODE BEGIN SysInit */  /* USER CODE END SysInit */  /* Initialize all configured peripherals */  MX_GPIO_Init();  MX_TIM4_Init();  MX_TIM3_Init();  /* USER CODE BEGIN 2 */  //启动定时器4，定时时间到会触发中断  //中断启动定时器进行使用   HAL_TIM_Base_Start_IT(&htim4);   HAL_TIM_Base_Start_IT(&htim3);   //机械臂直立或者手打开状态   //设置占空比   ServoSetPluseAndTime(6,2500,1000);   ServoSetPluseAndTime(5,2500,1000);   ServoSetPluseAndTime(4,500,1000);   ServoSetPluseAndTime(3,1500,1000);   ServoSetPluseAndTime(2,1500,1000);   ServoSetPluseAndTime(1,1500,1000);  /* USER CODE END 2 */  /* Infinite loop */  /* USER CODE BEGIN WHILE */   int settime=0;    //HAL_GetTick();//计算cpu启动到当前的时间ms  while (1) //循环  {//不能使用延时  //每隔20ms生效一次，不能使用延时函数   if(HAL_GetTick()-settime>=20)  {   ServoPwmDutyCompare();//将设置的占空比生效     settime=HAL_GetTick();  }    /* USER CODE END WHILE */    /* USER CODE BEGIN 3 */  }  /* USER CODE END 3 */}/**  * @brief System Clock Configuration  * @retval None  */void SystemClock_Config(void){  RCC_OscInitTypeDef RCC_OscInitStruct = {0};  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};  /** Initializes the RCC Oscillators according to the specified parameters  * in the RCC_OscInitTypeDef structure.  */  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;  RCC_OscInitStruct.HSEState = RCC_HSE_ON;  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;  RCC_OscInitStruct.HSIState = RCC_HSI_ON;  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)  {    Error_Handler();  }  /** Initializes the CPU, AHB and APB buses clocks  */  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)  {    Error_Handler();  }}/* USER CODE BEGIN 4 *//* USER CODE END 4 *//**  * @brief  This function is executed in case of error occurrence.  * @retval None  */void Error_Handler(void){  /* USER CODE BEGIN Error_Handler_Debug */  /* User can add his own implementation to report the HAL error return state */  __disable_irq();  while (1)  {  }  /* USER CODE END Error_Handler_Debug */}#ifdef  USE_FULL_ASSERT/**  * @brief  Reports the name of the source file and the source line number  *         where the assert_param error has occurred.  * @param  file: pointer to the source file name  * @param  line: assert_param error line source number  * @retval None  */void assert_failed(uint8_t *file, uint32_t line){  /* USER CODE BEGIN 6 */  /* User can add his own implementation to report the file name and line number,     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */  /* USER CODE END 6 */}#endif /* USE_FULL_ASSERT */
+/* USER CODE BEGIN Header */
+/**
+******************************************************************************
+* @file           : main.c
+* @brief          : Main program body
+******************************************************************************
+* @attention
+*
+* Copyright (c) 2026 STMicroelectronics.
+* All rights reserved.
+*
+* This software is licensed under terms that can be found in the LICENSE file
+* in the root directory of this software component.
+* If no LICENSE file comes with this software, it is provided AS-IS.
+*
+******************************************************************************
+*/
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "tim.h"
+#include "gpio.h"
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "PWM.h"
+/* USER CODE END Includes */
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+/* USER CODE END PTD */
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+/* USER CODE END PD */
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+/* USER CODE END PM */
+/* Private variables ---------------------------------------------------------*/
+/* USER CODE BEGIN PV */
+/* USER CODE END PV */
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+/* USER CODE END PFP */
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+//按键中断回调函数，当按键按下打断main中执行的代码，跑到这执行中断处理函数，执行
+//完成再回到main打断的位置继续执行。
+//按键按下：灯控制引脚输出电平翻转
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+if(GPIO_Pin==GPIO_PIN_0)
+{
+HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);
+}
+}
+#if 0
+//定时器中断回调函数。定时时间到打断main执行的函数功能
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+if(htim==&htim4)
+{
+HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);
+}
+}
+#endif
+/* USER CODE END 0 */
+/**
+* @brief  The application entry point.
+* @retval int
+*/
+int main(void)
+{
+/* USER CODE BEGIN 1 */
+/* USER CODE END 1 */
+/* MCU Configuration--------------------------------------------------------*/
+/* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+HAL_Init();
+/* USER CODE BEGIN Init */
+/* USER CODE END Init */
+/* Configure the system clock */
+SystemClock_Config();
+/* USER CODE BEGIN SysInit */
+/* USER CODE END SysInit */
+/* Initialize all configured peripherals */
+MX_GPIO_Init();
+MX_TIM4_Init();
+MX_TIM3_Init();
+/* USER CODE BEGIN 2 */
+//启动定时器4，定时时间到会触发中断
+//中断启动定时器进行使用
+HAL_TIM_Base_Start_IT(&htim4);
+HAL_TIM_Base_Start_IT(&htim3);
+//机械臂直立或者手打开状态
+//设置占空比
+ServoSetPluseAndTime(6,2500,1000);
+ServoSetPluseAndTime(5,2500,1000);
+ServoSetPluseAndTime(4,500,1000);
+ServoSetPluseAndTime(3,1500,1000);
+ServoSetPluseAndTime(2,1500,1000);
+ServoSetPluseAndTime(1,1500,1000);
+/* USER CODE END 2 */
+/* Infinite loop */
+/* USER CODE BEGIN WHILE */
+int settime=0;
+//HAL_GetTick();//计算cpu启动到当前的时间ms
+while (1) //循环
+{//不能使用延时
+//每隔20ms生效一次，不能使用延时函数
+if(HAL_GetTick()-settime>=20)
+{
+ServoPwmDutyCompare();//将设置的占空比生效
+settime=HAL_GetTick();
+}
+/* USER CODE END WHILE */
+/* USER CODE BEGIN 3 */
+}
+/* USER CODE END 3 */
+}
+/**
+* @brief System Clock Configuration
+* @retval None
+*/
+void SystemClock_Config(void)
+{
+RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+/** Initializes the RCC Oscillators according to the specified parameters
+* in the RCC_OscInitTypeDef structure.
+*/
+RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
+RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
+if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+{
+Error_Handler();
+}
+/** Initializes the CPU, AHB and APB buses clocks
+*/
+RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+|RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+{
+Error_Handler();
+}
+}
+/* USER CODE BEGIN 4 */
+/* USER CODE END 4 */
+/**
+* @brief  This function is executed in case of error occurrence.
+* @retval None
+*/
+void Error_Handler(void)
+{
+/* USER CODE BEGIN Error_Handler_Debug */
+/* User can add his own implementation to report the HAL error return state */
+__disable_irq();
+while (1)
+{
+}
+/* USER CODE END Error_Handler_Debug */
+}
+#ifdef  USE_FULL_ASSERT
+/**
+* @brief  Reports the name of the source file and the source line number
+*         where the assert_param error has occurred.
+* @param  file: pointer to the source file name
+* @param  line: assert_param error line source number
+* @retval None
+*/
+void assert_failed(uint8_t *file, uint32_t line)
+{
+/* USER CODE BEGIN 6 */
+/* User can add his own implementation to report the file name and line number,
+ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+/* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
+设计动作
+设计石头剪刀布。
+设计1，2，3，4等数字比划的手势。
+//执行动作指令int  gettime=0;//用于计算间隔时间int  flag=0;//记录舵机的运行顺序void action_one(void)//1{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_two(void)//2{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_three(void)//3{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_four(void)//4{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_five(void)//5{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_six(void)//6{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_seven(void)//7{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,1600,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,1500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,1500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_eight(void)//8{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_nine(void)//9{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,1700,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_ten(void)//10{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}int act=0;//用于记录剪刀、石头布的执行顺序void action_jsb_test(void){if(act==0)//剪刀{if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度ServoSetPluseAndTime(5,500,1000);//小拇指    ServoSetPluseAndTime(4,500,1000);ServoSetPluseAndTime(3,2500,1000);//中指ServoSetPluseAndTime(2,2500,1000);ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();act=1;}}else if(act==1){if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度ServoSetPluseAndTime(5,500,1000);//小拇指    ServoSetPluseAndTime(4,500,1000);ServoSetPluseAndTime(3,500,1000);//中指ServoSetPluseAndTime(2,500,1000);ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();act=2;}}else if(act==2)//布{if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,2500,1000);//设置底座转90度ServoSetPluseAndTime(5,2500,1000);//小拇指    ServoSetPluseAndTime(4,2500,1000);ServoSetPluseAndTime(3,2500,1000);//中指ServoSetPluseAndTime(2,2500,1000);ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();act=0;}}}
+//执行动作指令
+int  gettime=0;//用于计算间隔时间
+int  flag=0;//记录舵机的运行顺序
+void action_one(void)//1
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_two(void)//2
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_three(void)//3
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_four(void)//4
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_five(void)//5
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_six(void)//6
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_seven(void)//7
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,1600,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,1500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,1500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_eight(void)//8
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_nine(void)//9
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,1700,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_ten(void)//10
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+int act=0;//用于记录剪刀、石头布的执行顺序
+void action_jsb_test(void)
+{
+if(act==0)//剪刀
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,500,1000);//小拇指
+ServoSetPluseAndTime(4,500,1000);
+ServoSetPluseAndTime(3,2500,1000);//中指
+ServoSetPluseAndTime(2,2500,1000);
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+act=1;
+}
+}else if(act==1)
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,500,1000);//小拇指
+ServoSetPluseAndTime(4,500,1000);
+ServoSetPluseAndTime(3,500,1000);//中指
+ServoSetPluseAndTime(2,500,1000);
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+act=2;
+}
+}else if(act==2)//布
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,2500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+ServoSetPluseAndTime(4,2500,1000);
+ServoSetPluseAndTime(3,2500,1000);//中指
+ServoSetPluseAndTime(2,2500,1000);
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+act=0;
+}
+}
+}
+5.5 通信
+方式：
+有线通信：UART串口   SPI   I2C  CAN  485   232
+无线通信：wifi   蓝牙   zigbee  loRa等
+三要素：发送方    接收方   消息内容(通信协议)
+协议 - 通信双方约定的数据传输格式
+5.5.1 有线通信
+5.5.1.1 根据数据传输位数
+1》串行通信
+使用一条数据线，将数据一位一位地依次传输，每一位数据占据一个固定的时间长度。经常用于计算机与计算机,或者计算机与外设,比如说数据传输线, 比如数据线
+2》并行通信
+并行通信是指多比特数据同时通过并行线进行传送，这样数据传送速度大大提高,比如说我们的打印机,例如打印一张图片时需要传输大量数据，如果使用串行通信，传输速度会非常慢，还比如计算机内部：计算机内部的各个部件之间也需要进行并行通信，例如CPU和内存之间的数据传输。
+5.5.1.2有无时钟线
+1》同步通信
+通信双方使用的是同一个时钟源，通过同一时钟发送不要校准。
+时钟频率：72MHZ
+1/时钟频率 s :是cpu处理一条指令所花费的时间
+1KHZ=1000HZ
+1MHZ=1000KZ
+1/(72*10^6) *10^6 us = 1/72  us     定时10us 要运行多少条指令720
+2》异步通信
+通信双方有自己的时钟源，当用不同的时钟频率发送数据、数据乱序。双方需要规定同一传输熟虑收发消息。通过规定传输速率保证数据传输一致。
+波特率：115200bit/s
+面试：波特率是设置越高越好吗？可以设置特别高吗？
+面试：规定时钟频率的意义是什么？使用异步通信有什么优势?那个有线通信使用异步通信？
+5.5.1.3 通信方向划分
+单工通信：只能一方发送，另一方接收。如：收音机
+半双工通信：同一时间，一方发送、一方接收。 如：对讲机
+全双工通信：同一时间，双发均可以发送和接收消息。如：手机
+5.5.2 常见有线通信方式
+1》串口通信:一对一
+异步全双工串行
+2》SPI ：一对多
+一主多从的同步全双工串行
+3》I2C
+多主从的同步串行半双工
+5.5.3 串口通信UART
+串口通信, 只能在两个设备之间进行, 且串口线只具有 发送线 和 接收线:(常见的)
+实验：串口发送控制指令控制硬件完成对应的动作
+实验步骤：
+电路原理图分析
+配置引脚功能
+串口中断使能配置：(后面使用)
+生成工程 ctrl+s
+根据场景设置，需要使用中断接收。
+main.c核心逻辑代码如下：
+/* USER CODE BEGIN Header *//**  ******************************************************************************  * @file           : main.c  * @brief          : Main program body  ******************************************************************************  * @attention  *  * Copyright (c) 2025 STMicroelectronics.  * All rights reserved.  *  * This software is licensed under terms that can be found in the LICENSE file  * in the root directory of this software component.  * If no LICENSE file comes with this software, it is provided AS-IS.  *  ******************************************************************************  *//* USER CODE END Header *//* Includes ------------------------------------------------------------------*/#include "main.h"#include "adc.h"#include "tim.h"#include "usart.h"#include "gpio.h"/* Private includes ----------------------------------------------------------*//* USER CODE BEGIN Includes */#include <stdio.h>/* USER CODE END Includes *//* Private typedef -----------------------------------------------------------*//* USER CODE BEGIN PTD *//* USER CODE END PTD *//* Private define ------------------------------------------------------------*//* USER CODE BEGIN PD *//* USER CODE END PD *//* Private macro -------------------------------------------------------------*//* USER CODE BEGIN PM *//* USER CODE END PM *//* Private variables ---------------------------------------------------------*//* USER CODE BEGIN PV *//* USER CODE END PV *//* Private function prototypes -----------------------------------------------*/void SystemClock_Config(void);/* USER CODE BEGIN PFP */void action(void);void action_one(void);//1；void action_two(void);//2void action_three(void);//3void action_four(void);//4void action_five(void);//5void action_six(void);//6void action_seven(void);//7void action_eight(void);//8void action_nine(void);//9void action_ten(void);//10void action_jsb(void);void action_jsb_test(void);/* USER CODE END PFP *//* Private user code ---------------------------------------------------------*//* USER CODE BEGIN 0 */char Rx_buf[32]="";//定义�???个全�???数组保存接收到字符串char Rx_data;int key=0;//默认key=0，按键按下key=1.按键按下执行剪刀石头布的功能,当串口有发送过来的控制指令key=0;//串口接收中断回调函数void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart){if(huart == &huart1){//再将接收到的数据转发给pc//HAL_UART_Transmit(&huart1, Rx_buf, sizeof(Rx_buf), 1000);HAL_UART_Transmit(&huart1, &Rx_data, 1, 1000);key=0;}//再次启动串口中断接收//HAL_UART_Receive_IT(&huart1, Rx_buf, sizeof(Rx_buf));HAL_UART_Receive_IT(&huart1, &Rx_data, 1);}//按键中断回调函数void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){if(GPIO_Pin == GPIO_PIN_0){HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);key=1;}}/* USER CODE END 0 *//**  * @brief  The application entry point.  * @retval int  */int main(void){  /* USER CODE BEGIN 1 */  /* USER CODE END 1 */  /* MCU Configuration--------------------------------------------------------*/  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */  HAL_Init();  /* USER CODE BEGIN Init */  /* USER CODE END Init */  /* Configure the system clock */  SystemClock_Config();  /* USER CODE BEGIN SysInit */  /* USER CODE END SysInit */  /* Initialize all configured peripherals */  MX_GPIO_Init();  MX_USART1_UART_Init();  MX_ADC1_Init();  MX_TIM3_Init();  /* USER CODE BEGIN 2 */  //启动串口中断接收 // HAL_UART_Receive_IT(&huart1, Rx_buf, sizeof(Rx_buf));  HAL_UART_Receive_IT(&huart1, &Rx_data, 1);  HAL_TIM_Base_Start_IT(&htim3);  //设置直立  ServoSetPluseAndTime(6,1500,1000);//底座  ServoSetPluseAndTime(5,2500,1000);//小拇�?  ServoSetPluseAndTime(4,2500,1000);//  ServoSetPluseAndTime(3,2500,1000);  ServoSetPluseAndTime(2,2500,1000);  ServoSetPluseAndTime(1,500,1000);//大拇�?  /* USER CODE END 2 */  /* Infinite loop */  /* USER CODE BEGIN WHILE */  int num=1000;  float f=3.14;  int settime=0;  while (1)  {  if(HAL_GetTick()-settime >=20)  {  ServoPwmDutyCompare();  settime=HAL_GetTick();  }  if(key==0)  {  if(Rx_data == '1')  {    action_one();  }else if(Rx_data == '2')  {  action_two();  }else if(Rx_data == '3')  {  action_three();  }else if(Rx_data == '4')  {  action_four();  }else if(Rx_data == '5')  {  action_five();  }else if(Rx_data == '6')  {  action_six();  }else if(Rx_data == '7')  {  action_seven();  }else if(Rx_data == '8')  {  action_eight();  }else if(Rx_data == '9')  {  action_nine();  }else if(Rx_data == '0')//10  {  action_ten();  }else if(Rx_data == 'a')//jsb  {  //action_jsb();  action_jsb_test();  }  }else if(key==1)  {  action_jsb_test();  }    /* USER CODE END WHILE */    /* USER CODE BEGIN 3 */  }  /* USER CODE END 3 */}/**  * @brief System Clock Configuration  * @retval None  */void SystemClock_Config(void){  RCC_OscInitTypeDef RCC_OscInitStruct = {0};  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};  /** Initializes the RCC Oscillators according to the specified parameters  * in the RCC_OscInitTypeDef structure.  */  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;  RCC_OscInitStruct.HSEState = RCC_HSE_ON;  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;  RCC_OscInitStruct.HSIState = RCC_HSI_ON;  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;  RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)  {    Error_Handler();  }  /** Initializes the CPU, AHB and APB buses clocks  */  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)  {    Error_Handler();  }  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV2;  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)  {    Error_Handler();  }}/* USER CODE BEGIN 4 *///printf重定�???int __io_putchar(int c){    HAL_UART_Transmit(&huart1, (uint8_t *)&c, 1, 1000);    return c;}//执行动作指令int  gettime=0;//用于计算间隔时间int  flag=0;//记录舵机的运行顺序void action_one(void)//1{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_two(void)//2{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_three(void)//3{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_four(void)//4{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_five(void)//5{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,2500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,2500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_six(void)//6{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,2500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_seven(void)//7{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,1600,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,1500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,1500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_eight(void)//8{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,2500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_nine(void)//9{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,1700,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}void action_ten(void)//10{if(flag==0){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度gettime=HAL_GetTick();flag=1;}}else if(flag==1){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(5,500,1000);//小拇指gettime=HAL_GetTick();flag=2;}}else if(flag==2){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(4,500,1000);gettime=HAL_GetTick();flag=3;}}else if(flag==3){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(3,500,1000);//中指gettime=HAL_GetTick();flag=4;}}else if(flag==4){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(2,500,1000);gettime=HAL_GetTick();flag=5;}}else if(flag==5){if(HAL_GetTick()-gettime >= 100){ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();flag=0;}}}int act=0;//用于记录剪刀、石头布的执行顺序void action_jsb_test(void){if(act==0)//剪刀{if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度ServoSetPluseAndTime(5,500,1000);//小拇指    ServoSetPluseAndTime(4,500,1000);ServoSetPluseAndTime(3,2500,1000);//中指ServoSetPluseAndTime(2,2500,1000);ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();act=1;}}else if(act==1){if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度ServoSetPluseAndTime(5,500,1000);//小拇指    ServoSetPluseAndTime(4,500,1000);ServoSetPluseAndTime(3,500,1000);//中指ServoSetPluseAndTime(2,500,1000);ServoSetPluseAndTime(1,2500,1000);//大拇指gettime=HAL_GetTick();act=2;}}else if(act==2)//布{if(HAL_GetTick()-gettime >= 2000){ServoSetPluseAndTime(6,1500,1000);//设置底座转90度ServoSetPluseAndTime(5,2500,1000);//小拇指    ServoSetPluseAndTime(4,2500,1000);ServoSetPluseAndTime(3,2500,1000);//中指ServoSetPluseAndTime(2,2500,1000);ServoSetPluseAndTime(1,500,1000);//大拇指gettime=HAL_GetTick();act=0;}}}/* USER CODE END 4 *//**  * @brief  This function is executed in case of error occurrence.  * @retval None  */void Error_Handler(void){  /* USER CODE BEGIN Error_Handler_Debug */  /* User can add his own implementation to report the HAL error return state */  __disable_irq();  while (1)  {  }  /* USER CODE END Error_Handler_Debug */}#ifdef  USE_FULL_ASSERT/**  * @brief  Reports the name of the source file and the source line number  *         where the assert_param error has occurred.  * @param  file: pointer to the source file name  * @param  line: assert_param error line source number  * @retval None  */void assert_failed(uint8_t *file, uint32_t line){  /* USER CODE BEGIN 6 */  /* User can add his own implementation to report the file name and line number,     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */  /* USER CODE END 6 */}#endif /* USE_FULL_ASSERT */
+/* USER CODE BEGIN Header */
+/**
+******************************************************************************
+* @file           : main.c
+* @brief          : Main program body
+******************************************************************************
+* @attention
+*
+* Copyright (c) 2025 STMicroelectronics.
+* All rights reserved.
+*
+* This software is licensed under terms that can be found in the LICENSE file
+* in the root directory of this software component.
+* If no LICENSE file comes with this software, it is provided AS-IS.
+*
+******************************************************************************
+*/
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "adc.h"
+#include "tim.h"
+#include "usart.h"
+#include "gpio.h"
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include <stdio.h>
+/* USER CODE END Includes */
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+/* USER CODE END PTD */
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+/* USER CODE END PD */
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+/* USER CODE END PM */
+/* Private variables ---------------------------------------------------------*/
+/* USER CODE BEGIN PV */
+/* USER CODE END PV */
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+void action(void);
+void action_one(void);//1；
+void action_two(void);//2
+void action_three(void);//3
+void action_four(void);//4
+void action_five(void);//5
+void action_six(void);//6
+void action_seven(void);//7
+void action_eight(void);//8
+void action_nine(void);//9
+void action_ten(void);//10
+void action_jsb(void);
+void action_jsb_test(void);
+/* USER CODE END PFP */
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+char Rx_buf[32]="";//定义�???个全�???数组保存接收到字符串
+char Rx_data;
+int key=0;//默认key=0，按键按下key=1.按键按下执行剪刀石头布的功能,当串口有发送过来的控制指令key=0;
+//串口接收中断回调函数
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+if(huart == &huart1)
+{
+//再将接收到的数据转发给pc
+//HAL_UART_Transmit(&huart1, Rx_buf, sizeof(Rx_buf), 1000);
+HAL_UART_Transmit(&huart1, &Rx_data, 1, 1000);
+key=0;
+}
+//再次启动串口中断接收
+//HAL_UART_Receive_IT(&huart1, Rx_buf, sizeof(Rx_buf));
+HAL_UART_Receive_IT(&huart1, &Rx_data, 1);
+}
+//按键中断回调函数
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+if(GPIO_Pin == GPIO_PIN_0)
+{
+HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_9);
+key=1;
+}
+}
+/* USER CODE END 0 */
+/**
+* @brief  The application entry point.
+* @retval int
+*/
+int main(void)
+{
+/* USER CODE BEGIN 1 */
+/* USER CODE END 1 */
+/* MCU Configuration--------------------------------------------------------*/
+/* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+HAL_Init();
+/* USER CODE BEGIN Init */
+/* USER CODE END Init */
+/* Configure the system clock */
+SystemClock_Config();
+/* USER CODE BEGIN SysInit */
+/* USER CODE END SysInit */
+/* Initialize all configured peripherals */
+MX_GPIO_Init();
+MX_USART1_UART_Init();
+MX_ADC1_Init();
+MX_TIM3_Init();
+/* USER CODE BEGIN 2 */
+//启动串口中断接收
+// HAL_UART_Receive_IT(&huart1, Rx_buf, sizeof(Rx_buf));
+HAL_UART_Receive_IT(&huart1, &Rx_data, 1);
+HAL_TIM_Base_Start_IT(&htim3);
+//设置直立
+ServoSetPluseAndTime(6,1500,1000);//底座
+ServoSetPluseAndTime(5,2500,1000);//小拇�?
+ServoSetPluseAndTime(4,2500,1000);//
+ServoSetPluseAndTime(3,2500,1000);
+ServoSetPluseAndTime(2,2500,1000);
+ServoSetPluseAndTime(1,500,1000);//大拇�?
+/* USER CODE END 2 */
+/* Infinite loop */
+/* USER CODE BEGIN WHILE */
+int num=1000;
+float f=3.14;
+int settime=0;
+while (1)
+{
+if(HAL_GetTick()-settime >=20)
+{
+ServoPwmDutyCompare();
+settime=HAL_GetTick();
+}
+if(key==0)
+{
+if(Rx_data == '1')
+{
+action_one();
+}else if(Rx_data == '2')
+{
+action_two();
+}else if(Rx_data == '3')
+{
+action_three();
+}else if(Rx_data == '4')
+{
+action_four();
+}else if(Rx_data == '5')
+{
+action_five();
+}else if(Rx_data == '6')
+{
+action_six();
+}else if(Rx_data == '7')
+{
+action_seven();
+}else if(Rx_data == '8')
+{
+action_eight();
+}else if(Rx_data == '9')
+{
+action_nine();
+}else if(Rx_data == '0')//10
+{
+action_ten();
+}else if(Rx_data == 'a')//jsb
+{
+//action_jsb();
+action_jsb_test();
+}
+}else if(key==1)
+{
+action_jsb_test();
+}
+/* USER CODE END WHILE */
+/* USER CODE BEGIN 3 */
+}
+/* USER CODE END 3 */
+}
+/**
+* @brief System Clock Configuration
+* @retval None
+*/
+void SystemClock_Config(void)
+{
+RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
+/** Initializes the RCC Oscillators according to the specified parameters
+* in the RCC_OscInitTypeDef structure.
+*/
+RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
+RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
+if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+{
+Error_Handler();
+}
+/** Initializes the CPU, AHB and APB buses clocks
+*/
+RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+|RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+{
+Error_Handler();
+}
+PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV2;
+if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
+{
+Error_Handler();
+}
+}
+/* USER CODE BEGIN 4 */
+//printf重定�???
+int __io_putchar(int c)
+{
+HAL_UART_Transmit(&huart1, (uint8_t *)&c, 1, 1000);
+return c;
+}
+//执行动作指令
+int  gettime=0;//用于计算间隔时间
+int  flag=0;//记录舵机的运行顺序
+void action_one(void)//1
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_two(void)//2
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_three(void)//3
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_four(void)//4
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_five(void)//5
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,2500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,2500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_six(void)//6
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_seven(void)//7
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,1600,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,1500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,1500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_eight(void)//8
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,2500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_nine(void)//9
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,1700,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+void action_ten(void)//10
+{
+if(flag==0)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+gettime=HAL_GetTick();
+flag=1;
+}
+}else if(flag==1)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(5,500,1000);//小拇指
+gettime=HAL_GetTick();
+flag=2;
+}
+}else if(flag==2)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(4,500,1000);
+gettime=HAL_GetTick();
+flag=3;
+}
+}else if(flag==3)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(3,500,1000);//中指
+gettime=HAL_GetTick();
+flag=4;
+}
+}else if(flag==4)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(2,500,1000);
+gettime=HAL_GetTick();
+flag=5;
+}
+}else if(flag==5)
+{
+if(HAL_GetTick()-gettime >= 100)
+{
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+flag=0;
+}
+}
+}
+int act=0;//用于记录剪刀、石头布的执行顺序
+void action_jsb_test(void)
+{
+if(act==0)//剪刀
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,500,1000);//小拇指
+ServoSetPluseAndTime(4,500,1000);
+ServoSetPluseAndTime(3,2500,1000);//中指
+ServoSetPluseAndTime(2,2500,1000);
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+act=1;
+}
+}else if(act==1)
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,500,1000);//小拇指
+ServoSetPluseAndTime(4,500,1000);
+ServoSetPluseAndTime(3,500,1000);//中指
+ServoSetPluseAndTime(2,500,1000);
+ServoSetPluseAndTime(1,2500,1000);//大拇指
+gettime=HAL_GetTick();
+act=2;
+}
+}else if(act==2)//布
+{
+if(HAL_GetTick()-gettime >= 2000)
+{
+ServoSetPluseAndTime(6,1500,1000);//设置底座转90度
+ServoSetPluseAndTime(5,2500,1000);//小拇指
+ServoSetPluseAndTime(4,2500,1000);
+ServoSetPluseAndTime(3,2500,1000);//中指
+ServoSetPluseAndTime(2,2500,1000);
+ServoSetPluseAndTime(1,500,1000);//大拇指
+gettime=HAL_GetTick();
+act=0;
+}
+}
+}
+/* USER CODE END 4 */
+/**
+* @brief  This function is executed in case of error occurrence.
+* @retval None
+*/
+void Error_Handler(void)
+{
+/* USER CODE BEGIN Error_Handler_Debug */
+/* User can add his own implementation to report the HAL error return state */
+__disable_irq();
+while (1)
+{
+}
+/* USER CODE END Error_Handler_Debug */
+}
+#ifdef  USE_FULL_ASSERT
+/**
+* @brief  Reports the name of the source file and the source line number
+*         where the assert_param error has occurred.
+* @param  file: pointer to the source file name
+* @param  line: assert_param error line source number
+* @retval None
+*/
+void assert_failed(uint8_t *file, uint32_t line)
+{
+/* USER CODE BEGIN 6 */
+/* User can add his own implementation to report the file name and line number,
+ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+/* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
+总结
+利用不断启动串口中断接收拿到AI端识别下发的的控制指令。
+main函数中循环判断解析控制指令调用对应的动作处理函数完成动作。
+同时设计按键按下执行一个固定动，有接收到串口发送的控制指令执行指令动作。
+拓展上报机械手工作环境信息(工作电压、工作电流等)，手指增加传感器实现触摸感应等功能。
+AI端
+介绍pycharm开发环境
+pycharm叫集成开发环境(IDE)
+python解析器：python3.8   python3.10等解析器版本，型号不同兼容库不同。
+解析器的作用：做一个翻译官，将语言翻译为计算机可以识别的二进制编码。
+pycharm使用的是python语言。
+问：python和java语言的区别？解释型语言和编译型语言的区别？
+python是解释型语言      java是编译型语言 - c、c++
+anconda：提供一个编译环境，可以使用conda创建不同的python解析环境
+功能分析(上位机)
+使用摄像头进行手势图像采集
+了解图像特征，可能需要对图像信息进行提取
+调用训练好的模型直接进行手势的识别(后期学模型、模型部署调参以及训练)
+判别识别的手势解析出机械手需要执行的动作，将控制指令下发。
+7.1. openCV
+OpenCV（Open Source Computer Vision Library）是一个开源的计算机视觉库，它提供了丰富的图像处理和计算机视觉处理功能。该库由英特尔公司发起，并在BSD许可证下发布，因此它是免费的，且开放源代码。
+OpenCV内部使用C++实现
+主要应用场景图像处理：滤波、边缘检测、形态学操作等。目标检测：人脸识别、车牌识别（如Haar级联分类器）。视频分析：运动跟踪、背景减除。三维重建：相机标定、立体视觉。机器学习：支持SVM、KNN等算法。工业与医疗：缺陷检测、医学影像分析。
+主要应用场景
+图像处理：滤波、边缘检测、形态学操作等。
+目标检测：人脸识别、车牌识别（如Haar级联分类器）。
+视频分析：运动跟踪、背景减除。
+三维重建：相机标定、立体视觉。
+机器学习：支持SVM、KNN等算法。
+工业与医疗：缺陷检测、医学影像分析。
+测试环境，读取本地图片进行展示：
+9.2 摄像头捕捉
+启动摄像头
+cap=cv2.VideoCapture(0)#摄像头的初始序号一般为0
+cap=cv2.VideoCapture(0)#摄像头的初始序号一般为0
+读取摄像头的图像帧
+ret, frame = cap.read()返回值为元组第一个元素ret（布尔值）表示是否成功读取到帧；第二个元素frame才是实际的图像数据
+ret, frame = cap.read()
+返回值为元组第一个元素ret（布尔值）表示是否成功读取到帧；第二个元素frame才是实际的图像数据
+释放视像头
+cap.release()
+cap.release()
+实现代码
+import cv2#读取本地图片#image=cv2.imread("./dog.jpg")#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2#1》打开摄像头cap=cv2.VideoCapture(0)#实时读取摄像头图像，进行手势识别while True:#2》读取摄像头图像(图像帧)    ret,image=cap.read()   #ret 返回的是true 读到图片    if (ret == False):        print("read capture error.\n")        break  #跳出循环    #读到图像展示    cv2.imshow("image", image)    cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+import cv2
+#读取本地图片
+#image=cv2.imread("./dog.jpg")
+#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2
+#1》打开摄像头
+cap=cv2.VideoCapture(0)
+#实时读取摄像头图像，进行手势识别
+while True:#2》读取摄像头图像(图像帧)
+ret,image=cap.read()   #ret 返回的是true 读到图片
+if (ret == False):
+print("read capture error.\n")
+break  #跳出循环
+#读到图像展示
+cv2.imshow("image", image)
+cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+9.3 计算机中如何存储图像
+计算机眼中的图像：https://www.bilibili.com/video/BV1Q94y1B7Ze/
+图像的基本单元，每个像素存储着图像的颜色，亮度和其他特征，一张图片由很多的像素组成的。
+计算机中以字节为单位，1byte=8bit日常生活中常见的图像都是RGB三色图，R代表红色、G代表绿色、B代表蓝色。RGB图是由很多个像素点构成的，每一个像素点都是由R、G、B三个颜色混合而成的，几乎所有的颜色都可以通过这三种颜色合成。而在计算机中，RGB三种颜色被称为RGB三通道，且每个通道的取值都是0~255，根据这三个通道存储的像素值来对应不同的颜色。openCV使用的是BGR通道显示在计算机中每个像素点都占用3byte的空间。每个像素点颜色取值1677万多种。一张图像所占内存空间为：长✖宽×高(3)  --- 类似三维数组
+计算机中以字节为单位，1byte=8bit
+日常生活中常见的图像都是RGB三色图，R代表红色、G代表绿色、B代表蓝色。RGB图是由很多个像素点构成的，每一个像素点都是由R、G、B三个颜色混合而成的，几乎所有的颜色都可以通过这三种颜色合成。
+而在计算机中，RGB三种颜色被称为RGB三通道，且每个通道的取值都是0~255，根据这三个通道存储的像素值来对应不同的颜色。
+openCV使用的是BGR通道显示
+在计算机中每个像素点都占用3byte的空间。每个像素点颜色取值1677万多种。
+一张图像所占内存空间为：长✖宽×高(3)  --- 类似三维数组
+处理图像，若处理的是彩色图像，处理数据量比较多，为了减少数据处理量，可以采用将图片保留原特征的基础上等比缩小，还可以将彩色图片变成单通道的灰度图，达到减少数据处理提高程序执行效率。(复试或面试问：对图像灰度化或等比缩小的原因？)
+一张灰度图像所占内存空间为：长✖宽
+9.4 灰度化处理
+目的：单通道图。减少图像像素值，减少处理的数据量，提高数据处理效率。
+左图为原图，中间图为灰度图，右图为HSV图
+OpenCV默认使用的色彩空间BGR，不是RGB。
+图像灰度化是将一幅彩色图像转换为灰度图像的过程。在灰度图像中，每个像素只包含一个灰度值，而不是彩色图像中的红、绿和蓝三个通道。灰度图像通常用于简化图像处理和分析，因为它们只包含亮度信息，而没有颜色信息。
+图像灰度化的应用包括图像处理、计算机视觉、模式识别等领域。它有助于减少数据维度，简化图像处理算法，并提供更好的对比度和亮度信息，使图像特征更容易分析和识别。
+函数接口实现灰度化
+import cv2#读取本地图片#image=cv2.imread("./dog.jpg")#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2#1》打开摄像头cap=cv2.VideoCapture(0)#实时读取摄像头图像，进行手势识别while True:#2》读取摄像头图像(图像帧)    ret,image=cap.read()   #ret 返回的是true 读到图片    if (ret == False):        print("read capture error.\n")        break  #跳出循环    #图像灰度化    img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)    #读到图像展示    cv2.imshow("image", image)    cv2.imshow("img_gray", img_gray)    cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+import cv2
+#读取本地图片
+#image=cv2.imread("./dog.jpg")
+#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2
+#1》打开摄像头
+cap=cv2.VideoCapture(0)
+#实时读取摄像头图像，进行手势识别
+while True:#2》读取摄像头图像(图像帧)
+ret,image=cap.read()   #ret 返回的是true 读到图片
+if (ret == False):
+print("read capture error.\n")
+break  #跳出循环
+#图像灰度化
+img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+#读到图像展示
+cv2.imshow("image", image)
+cv2.imshow("img_gray", img_gray)
+cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+灰度化实现方式
+1》加权平均法
+彩色图像的每个像素，它会按照一定的权重去乘以每个通道的像素值，并将其相加，得到最后的值就是灰度图像中对应位置的像素值，权重的比例为：R乘以0.299，G乘以0.587，B乘以0.114 。权重比例加和为1.        0.299+0.587+0.114=1
+彩色图像的每个像素，它会按照一定的权重去乘以每个通道的像素值，并将其相加，得到最后的值就是灰度图像中对应位置的像素值，权重的比例为：R乘以0.299，G乘以0.587，B乘以0.114 。权重比例加和为1.
+0.299+0.587+0.114=1
+2》最大值法：RGB三个通道中最大的值作为灰度图的像素值。
+3》平均值法：将RGB三个通道的值相加求平均值作为灰度图的像素值。
+自己定义cvtColor灰度化的功能：
+''''复现一下灰度化算法'''def grayExp(image,op=1):    #0.获取一下原图的宽和高，获取iamge属性    image_shape=image.shape    #image_shape[0]  高   image_shape[1]宽    #1.创建一张和image大小一致的单通道图    gray=np.zeros((image_shape[0],image_shape[1]),dtype=np.uint8)    #2.循环遍历每个像素点，拿到每个像素点的三通道像素值    #range(起始值,终止值,增值(步长))  变量i取值取到 终止值-步长    for i in range(0,image_shape[0],1): #编译行  BGR        for j in range(0,image_shape[1],1):  #遍历每一列            if op==1:                gray[i][j]=round(image[i,j][0]*0.114+image[i,j][1]*0.587+image[i,j][2]*0.229)            elif op==2:                gray[i][j] = (int(image[i, j][0])+int(image[i, j][1])+int(image[i, j][2]))//3            elif op==3:                gray[i][j]=max(image[i,j][0],image[i,j][1],image[i,j][2])    return gray
+''''复现一下灰度化算法'''
+def grayExp(image,op=1):
+#0.获取一下原图的宽和高，获取iamge属性
+image_shape=image.shape
+#image_shape[0]  高   image_shape[1]宽
+#1.创建一张和image大小一致的单通道图
+gray=np.zeros((image_shape[0],image_shape[1]),dtype=np.uint8)
+#2.循环遍历每个像素点，拿到每个像素点的三通道像素值
+#range(起始值,终止值,增值(步长))  变量i取值取到 终止值-步长
+for i in range(0,image_shape[0],1): #编译行  BGR
+for j in range(0,image_shape[1],1):  #遍历每一列
+if op==1:
+gray[i][j]=round(image[i,j][0]*0.114+image[i,j][1]*0.587+image[i,j][2]*0.229)
+elif op==2:
+gray[i][j] = (int(image[i, j][0])+int(image[i, j][1])+int(image[i, j][2]))//3
+elif op==3:
+gray[i][j]=max(image[i,j][0],image[i,j][1],image[i,j][2])
+return gray
+import cv2import  numpy as np#读取本地图片#image=cv2.imread("./dog.jpg")#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2'''复现一下灰度化算法'''def grayExp(image,op=1):    #0.获取一下原图的宽和高，获取iamge属性    image_shape=image.shape    #image_shape[0]  高   image_shape[1]宽    #1.创建一张和image大小一致的单通道图    gray=np.zeros((image_shape[0],image_shape[1]),dtype=np.uint8)    #2.循环遍历每个像素点，拿到每个像素点的三通道像素值    #range(起始值,终止值,增值(步长))  变量i取值取到 终止值-步长    for i in range(0,image_shape[0],1): #编译行  BGR        for j in range(0,image_shape[1],1):  #遍历每一列            if op==1:                gray[i][j]=round(image[i,j][0]*0.114+image[i,j][1]*0.587+image[i,j][2]*0.229)            elif op==2:                gray[i][j] = (int(image[i, j][0])+int(image[i, j][1])+int(image[i, j][2]))//3            elif op==3:                gray[i][j]=max(image[i,j][0],image[i,j][1],image[i,j][2])    return gray#1》打开摄像头cap=cv2.VideoCapture(0)#实时读取摄像头图像，进行手势识别while True:#2》读取摄像头图像(图像帧)    ret,image=cap.read()   #ret 返回的是true 读到图片    if (ret == False):        print("read capture error.\n")        break  #跳出循环    #图像灰度化    #img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)    img_gray=grayExp(image)    #读到图像展示    cv2.imshow("image", image)    cv2.imshow("img_gray", img_gray)    cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+import cv2
+import  numpy as np
+#读取本地图片
+#image=cv2.imread("./dog.jpg")
+#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2
+'''复现一下灰度化算法'''
+def grayExp(image,op=1):
+#0.获取一下原图的宽和高，获取iamge属性
+image_shape=image.shape
+#image_shape[0]  高   image_shape[1]宽
+#1.创建一张和image大小一致的单通道图
+gray=np.zeros((image_shape[0],image_shape[1]),dtype=np.uint8)
+#2.循环遍历每个像素点，拿到每个像素点的三通道像素值
+#range(起始值,终止值,增值(步长))  变量i取值取到 终止值-步长
+for i in range(0,image_shape[0],1): #编译行  BGR
+for j in range(0,image_shape[1],1):  #遍历每一列
+if op==1:
+gray[i][j]=round(image[i,j][0]*0.114+image[i,j][1]*0.587+image[i,j][2]*0.229)
+elif op==2:
+gray[i][j] = (int(image[i, j][0])+int(image[i, j][1])+int(image[i, j][2]))//3
+elif op==3:
+gray[i][j]=max(image[i,j][0],image[i,j][1],image[i,j][2])
+return gray
+#1》打开摄像头
+cap=cv2.VideoCapture(0)
+#实时读取摄像头图像，进行手势识别
+while True:#2》读取摄像头图像(图像帧)
+ret,image=cap.read()   #ret 返回的是true 读到图片
+if (ret == False):
+print("read capture error.\n")
+break  #跳出循环
+#图像灰度化
+#img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+img_gray=grayExp(image)
+#读到图像展示
+cv2.imshow("image", image)
+cv2.imshow("img_gray", img_gray)
+cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+9.5 图像缩放
+cv2.resize() - 进行图像的放大或缩小参数：    src：进行缩放的图像    dsize：为None=0，fx和fy不能为0，需要指定缩放倍数，这个值如果不为0，则先以这个为缩放比例。    fx：宽比例       fy：高比例    interpolation：插值方法返回值：返回缩放后的图像
+cv2.resize() - 进行图像的放大或缩小
+参数：
+src：进行缩放的图像
+dsize：为None=0，fx和fy不能为0，需要指定缩放倍数，这个值如果不为0，则先以这个为缩放比例。
+fx：宽比例
+fy：高比例
+interpolation：插值方法
+返回值：返回缩放后的图像
+插值方式：
+import cv2import  numpy as np#读取本地图片#image=cv2.imread("./dog.jpg")#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2#1》打开摄像头cap=cv2.VideoCapture(0)#实时读取摄像头图像，进行手势识别while True:#2》读取摄像头图像(图像帧)    ret,image=cap.read()   #ret 返回的是true 读到图片    if (ret == False):        print("read capture error.\n")        break  #跳出循环    #图像缩放    img_sf = cv2.resize(image, (160, 160), 0, 0, cv2.INTER_LINEAR)    #图像灰度化    img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)    #img_gray=grayExp(image)    #读到图像展示    cv2.imshow("image", image)    cv2.imshow("img_sf", img_sf)    cv2.imshow("img_gray", img_gray)    cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+import cv2
+import  numpy as np
+#读取本地图片
+#image=cv2.imread("./dog.jpg")
+#从摄像头采集图像  -  摄像头是硬件设备 0(自带摄像头)  1  2
+#1》打开摄像头
+cap=cv2.VideoCapture(0)
+#实时读取摄像头图像，进行手势识别
+while True:#2》读取摄像头图像(图像帧)
+ret,image=cap.read()   #ret 返回的是true 读到图片
+if (ret == False):
+print("read capture error.\n")
+break  #跳出循环
+#图像缩放
+img_sf = cv2.resize(image, (160, 160), 0, 0, cv2.INTER_LINEAR)
+#图像灰度化
+img_gray=cv2.cvtColor(image,cv2.COLOR_BGR2GRAY)
+#img_gray=grayExp(image)
+#读到图像展示
+cv2.imshow("image", image)
+cv2.imshow("img_sf", img_sf)
+cv2.imshow("img_gray", img_gray)
+cv2.waitKey(20)  #20ms 每一帧图像展示20ms
+9.6 手部检测
+9.6.1 mediapipe介绍
+MediaPipe 是一个由 Google 开发并开源的多媒体机器学习框架。它最核心的功能是提供了一系列预训练的、高性能的、即拿即用的模型，专门用于处理视频、音频和图像等时序数据。
+简单来说，它把复杂的计算机视觉和机器学习模型（如人脸识别、手势识别、姿态估计等）打包成了简单易用的“解决方案”，开发者即使没有深厚的AI背景，也能快速构建出强大的多媒体AI应用。
+提供了许多可以直接调用的“解决方案”，如手部关键点检测、人脸网格、人体姿态估计、物体检测等，无需自己训练模型。
+导入MediaPipe之后的几个核心模块和组件：
+1》核心模块mp.solutions
+mp.solutions.hands:手部关键点检测。可以检测一只或多只手，并输出21个手部骨骼关键点的3D坐标。
+mp.solutions.face_mesh:人脸网格检测。检测人脸的468个3D关键点，可以用于人脸特效、表情分析等。
+mp.solutions.face_detection:人脸检测。快速检测图像中的人脸及其边界框。
+mp.solutions.objectron 3D物体检测。在2D图像中检测物体的9个关键点并估算其3D姿态。
+mp.solutions.selfie_segmentation自拍分割。将人物前景与背景分离，用于实现虚拟背景（类似Zoom的背景虚化）。
+2》mp.drawing_utils绘图工具。
+提供了专门用于绘制上述解决方案结果的功能。例如，mp_drawing.draw_landmarks 可以轻松地将手部、人体或人脸的关节点和连接线画在图像上。
+3》mp.tasks 和 mp.framework - （较新版本）
+这是MediaPipe更新的API，提供了更统一、更灵活的方式来定义和执行机器学习推理任务。
+9.6.2 典型应用场景
+1》健身与运动分析：通过人体姿态估计分析运动姿势。
+2》手势控制：用手势来控制电脑、游戏或智能家居。
+3》AR/VR：人脸网格用于虚拟试妆、贴纸，人体姿态用于虚拟形象驱动。
+4》人机交互：为应用提供新颖的交互方式。
+5》视频会议工具：虚拟背景、演讲者注意力检测等。
+9.6.3 代码实现
+import cv2import mediapipe as mp   #导入mediapipe库重命名为mp#1.打开摄像头cap=cv2.VideoCapture(0)#使用mp的手部检测模块，将该模块重命名为mpHandsmpHands=mp.solutions.hands#使用mp图像绘制模块，将手部关键节点绘制处理，将该模块重命名为mpDrawmpDraw=mp.solutions.drawing_utils#创建并初始化一个手部关键节点检测模型的一个实例，可以为默认是hands=mpHands.Hands()'''hands=mpHands.Hands(static_image_mode=False,#False代表用于视频流，True静态图片                    max_num_hands=2,#最多能检测多少只手                    min_detection_confidence=0.5 #置信度阈值                    )'''#2.循环读取摄像头采集的图像帧while True:    ret,image=cap.read()    if ret == False:        print("read capture error.\n")        break    #openCV图像存储空间为BGR，这这个模型mediapipe在图像处理中需要的是RGB空间模型    imgRGB=cv2.cvtColor(image,cv2.COLOR_BGR2RGB)    results=hands.process(imgRGB)  #将所有检测到的手都放到results    #将检测到的所有手在原图中进行标记处理，    # results存放所有手的节点坐标，一只手21节点坐标    if results.multi_hand_landmarks:  #判断是否检测到手        for handmz in results.multi_hand_landmarks:#遍历每只手            for id,lm in enumerate(handmz.landmark):#遍历这只手节点 21                #遍历21个手部关键节点，id每次得到的是当前关键节点的索引，                #lm得到的是当前关键节点归一化的坐标，将归一化的坐标转换为图像坐标，然后在图像中标记                h,w,c=image.shape  #获取图像的高，宽、长度                cx,cy=int(lm.x*w),int(lm.y*h)  #将归一化坐标转为图像坐标                # 将找到的点绘制出来 cv2.circle(原图, 绘制点, 点的宽度, 颜色, 画线方式)                cv2.circle(image,(cx,cy),15,(255,0,255),cv2.FILLED)            mpDraw.draw_landmarks(image,handmz,mpHands.HAND_CONNECTIONS)            #将所有节点绘制    cv2.imshow("image",image)    cv2.waitKey(20) #20ms展示时间cap.release()  #释放摄像头
+import cv2
+import mediapipe as mp   #导入mediapipe库重命名为mp
+#1.打开摄像头
+cap=cv2.VideoCapture(0)
+#使用mp的手部检测模块，将该模块重命名为mpHands
+mpHands=mp.solutions.hands
+#使用mp图像绘制模块，将手部关键节点绘制处理，将该模块重命名为mpDraw
+mpDraw=mp.solutions.drawing_utils
+#创建并初始化一个手部关键节点检测模型的一个实例，可以为默认是
+hands=mpHands.Hands()
+'''
+hands=mpHands.Hands(static_image_mode=False,#False代表用于视频流，True静态图片
+max_num_hands=2,#最多能检测多少只手
+min_detection_confidence=0.5 #置信度阈值
+)
+'''
+#2.循环读取摄像头采集的图像帧
+while True:
+ret,image=cap.read()
+if ret == False:
+print("read capture error.\n")
+break
+#openCV图像存储空间为BGR，这这个模型mediapipe在图像处理中需要的是RGB空间模型
+imgRGB=cv2.cvtColor(image,cv2.COLOR_BGR2RGB)
+results=hands.process(imgRGB)  #将所有检测到的手都放到results
+#将检测到的所有手在原图中进行标记处理，
+# results存放所有手的节点坐标，一只手21节点坐标
+if results.multi_hand_landmarks:  #判断是否检测到手
+for handmz in results.multi_hand_landmarks:#遍历每只手
+for id,lm in enumerate(handmz.landmark):#遍历这只手节点 21
+#遍历21个手部关键节点，id每次得到的是当前关键节点的索引，
+#lm得到的是当前关键节点归一化的坐标，将归一化的坐标转换为图像坐标，然后在图像中标记
+h,w,c=image.shape  #获取图像的高，宽、长度
+cx,cy=int(lm.x*w),int(lm.y*h)  #将归一化坐标转为图像坐标
+# 将找到的点绘制出来 cv2.circle(原图, 绘制点, 点的宽度, 颜色, 画线方式)
+cv2.circle(image,(cx,cy),15,(255,0,255),cv2.FILLED)
+mpDraw.draw_landmarks(image,handmz,mpHands.HAND_CONNECTIONS)
+#将所有节点绘制
+cv2.imshow("image",image)
+cv2.waitKey(20) #20ms展示时间
+cap.release()  #释放摄像头
+9.7 手势识别
+9.7.1 节点标记
+9.7.2 点赞手势
+根据节点标记分析如下：
+大拇指处于打开状态，根据PSD中8图展示进行分析。
+import cv2import mediapipe as mp   #导入mediapipe库重命名为mp#1.打开摄像头cap=cv2.VideoCapture(0)#使用mp的手部检测模块，将该模块重命名为mpHandsmpHands=mp.solutions.hands#使用mp图像绘制模块，将手部关键节点绘制处理，将该模块重命名为mpDrawmpDraw=mp.solutions.drawing_utils#创建并初始化一个手部关键节点检测模型的一个实例，可以为默认是hands=mpHands.Hands()'''hands=mpHands.Hands(static_image_mode=False,#False代表用于视频流，True静态图片                    max_num_hands=2,#最多能检测多少只手                    min_detection_confidence=0.5 #置信度阈值                    )'''#2.循环读取摄像头采集的图像帧while True:    ret,image=cap.read()    if ret == False:        print("read capture error.\n")        break    #openCV图像存储空间为BGR，这这个模型mediapipe在图像处理中需要的是RGB空间模型    imgRGB=cv2.cvtColor(image,cv2.COLOR_BGR2RGB)    results=hands.process(imgRGB)  #将所有检测到的手都放到results    #将检测到的所有手在原图中进行标记处理，    # results存放所有手的节点坐标，一只手21节点坐标    if results.multi_hand_landmarks:  #判断是否检测到手        for handmz in results.multi_hand_landmarks:#遍历每只手            for id,lm in enumerate(handmz.landmark):#遍历这只手节点 21                #遍历21个手部关键节点，id每次得到的是当前关键节点的索引，                #lm得到的是当前关键节点归一化的坐标，将归一化的坐标转换为图像坐标，然后在图像中标记                h,w,c=image.shape  #获取图像的高，宽、长度                cx,cy=int(lm.x*w),int(lm.y*h)  #将归一化坐标转为图像坐标                # 将找到的点绘制出来 cv2.circle(原图, 绘制点, 点的宽度, 颜色, 画线方式)                cv2.circle(image,(cx,cy),15,(255,0,255),cv2.FILLED)            #获取8节点坐标，获取4节点坐标            eight_tip=handmz.landmark[8]            four_tip=handmz.landmark[4]            if eight_tip.y > four_tip.y:                print("点赞！！！！")            mpDraw.draw_landmarks(image,handmz,mpHands.HAND_CONNECTIONS)            #将所有节点绘制    cv2.imshow("image",image)    cv2.waitKey(20) #20ms展示时间cap.release()  #释放摄像头
+import cv2
+import mediapipe as mp   #导入mediapipe库重命名为mp
+#1.打开摄像头
+cap=cv2.VideoCapture(0)
+#使用mp的手部检测模块，将该模块重命名为mpHands
+mpHands=mp.solutions.hands
+#使用mp图像绘制模块，将手部关键节点绘制处理，将该模块重命名为mpDraw
+mpDraw=mp.solutions.drawing_utils
+#创建并初始化一个手部关键节点检测模型的一个实例，可以为默认是
+hands=mpHands.Hands()
+'''
+hands=mpHands.Hands(static_image_mode=False,#False代表用于视频流，True静态图片
+max_num_hands=2,#最多能检测多少只手
+min_detection_confidence=0.5 #置信度阈值
+)
+'''
+#2.循环读取摄像头采集的图像帧
+while True:
+ret,image=cap.read()
+if ret == False:
+print("read capture error.\n")
+break
+#openCV图像存储空间为BGR，这这个模型mediapipe在图像处理中需要的是RGB空间模型
+imgRGB=cv2.cvtColor(image,cv2.COLOR_BGR2RGB)
+results=hands.process(imgRGB)  #将所有检测到的手都放到results
+#将检测到的所有手在原图中进行标记处理，
+# results存放所有手的节点坐标，一只手21节点坐标
+if results.multi_hand_landmarks:  #判断是否检测到手
+for handmz in results.multi_hand_landmarks:#遍历每只手
+for id,lm in enumerate(handmz.landmark):#遍历这只手节点 21
+#遍历21个手部关键节点，id每次得到的是当前关键节点的索引，
+#lm得到的是当前关键节点归一化的坐标，将归一化的坐标转换为图像坐标，然后在图像中标记
+h,w,c=image.shape  #获取图像的高，宽、长度
+cx,cy=int(lm.x*w),int(lm.y*h)  #将归一化坐标转为图像坐标
+# 将找到的点绘制出来 cv2.circle(原图, 绘制点, 点的宽度, 颜色, 画线方式)
+cv2.circle(image,(cx,cy),15,(255,0,255),cv2.FILLED)
+#获取8节点坐标，获取4节点坐标
+eight_tip=handmz.landmark[8]
+four_tip=handmz.landmark[4]
+if eight_tip.y > four_tip.y:
+print("点赞！！！！")
+mpDraw.draw_landmarks(image,handmz,mpHands.HAND_CONNECTIONS)
+#将所有节点绘制
+cv2.imshow("image",image)
+cv2.waitKey(20) #20ms展示时间
+cap.release()  #释放摄像头
+数字识别
+import cv2  # 导入 OpenCV 库，用于视频处理import mediapipe as mp  # 导入 MediaPipe，用于手部检测import math  # 用于数学计算，比如求距离# 初始化 MediaPipe Hands 模块mp_hands = mp.solutions.handshands = mp_hands.Hands()  # 创建手部识别对象mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点和连接线# 定义五个手指指尖 landmark 的索引# 大拇指    实质        中指         无名指      小指thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20def dist(a, b):    # 计算两个关键点之间的直线距离    return math.hypot(a.x - b.x, a.y - b.y)def get_finger_state(lm):    # 判断每个手指是否伸直，返回 5 元列表（拇-食-中-无-小），1伸直 0弯曲    fingers = []    # 拇指判断：水平关系（x），因为拇指侧向伸直    fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)    # 其他四指判断：垂直关系（y），tip.y < pip.y 则为伸直    tips = [index_tip, middle_tip, ring_tip, pinky_tip]    for t in tips:        fingers.append(lm[t].y < lm[t - 2].y)    return fingers  # 返回状态列表，例如 [1,1,0,0,0]def classify_number(f, lm):    """根据五指状态与几何关系判断数字手势"""    cnt = sum(f)  # 统计伸直手指数量    # 基本数字判断    if f == [0, 1, 0, 0, 0]: return "1"  # 食指独立    if f == [0, 1, 1, 0, 0]: return "2"  # 食指+中指    if f == [0, 0, 1, 1, 1]: return "3"  # 食指+中指    if f == [0, 1, 1, 1, 1]: return "4"  # 除拇指外全部伸直    if f == [1, 1, 1, 1, 1]: return "5"  # 全部伸直    if f == [1, 0, 0, 0, 1]: return "6"  # 拇指+小指    # index 和 middle 距离近 并且 拇指和食指指尖接近 “捏合状态” 为“7”    if dist(lm[index_tip], lm[middle_tip]) < 0.08 and dist(lm[thumb_tip], lm[index_tip]) < 0.08  :        return "7"    if f == [1, 1, 0, 0, 0]: return "8"  # 拇指+食指    # 特殊数字判断    # 数字9：食指弯曲，其他大多弯曲    if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 1:        return "9"    # 数字10：握拳（拳头）    if  cnt==0 :        return "10"    return ""  # 无法识别则返回空字符串# 打开电脑摄像头cap = cv2.VideoCapture(0)while True:    ret, frame = cap.read()  # 读取一帧图像    frame = cv2.flip(frame, 1)  # 水平翻转，符合镜像效果    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # 转为 RGB 给 MediaPipe 处理    res = hands.process(rgb)  # 执行手部识别    # 若检测到手    if res.multi_hand_landmarks:        for hand_lm in res.multi_hand_landmarks:            mp_draw.draw_landmarks(frame, hand_lm, mp_hands.HAND_CONNECTIONS)  # 绘制关键点            lm = hand_lm.landmark  # 获取 21 个关键点坐标            f = get_finger_state(lm)  # 获取手指伸直状态            gesture = classify_number(f, lm)  # 分类为数字手势            # 在图像左上角显示识别出的数字            cv2.putText(frame, gesture, (50, 100),                        cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 255, 0), 3)    cv2.imshow("Number Gesture 1-10", frame)  # 显示画面    # 按 ESC 退出    if cv2.waitKey(1) & 0xFF == 27:        break# 释放资源cap.release()cv2.destroyAllWindows()
+import cv2  # 导入 OpenCV 库，用于视频处理
+import mediapipe as mp  # 导入 MediaPipe，用于手部检测
+import math  # 用于数学计算，比如求距离
+# 初始化 MediaPipe Hands 模块
+mp_hands = mp.solutions.hands
+hands = mp_hands.Hands()  # 创建手部识别对象
+mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点和连接线
+# 定义五个手指指尖 landmark 的索引
+# 大拇指    实质        中指         无名指      小指
+thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20
+def dist(a, b):
+# 计算两个关键点之间的直线距离
+return math.hypot(a.x - b.x, a.y - b.y)
+def get_finger_state(lm):
+# 判断每个手指是否伸直，返回 5 元列表（拇-食-中-无-小），1伸直 0弯曲
+fingers = []
+# 拇指判断：水平关系（x），因为拇指侧向伸直
+fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)
+# 其他四指判断：垂直关系（y），tip.y < pip.y 则为伸直
+tips = [index_tip, middle_tip, ring_tip, pinky_tip]
+for t in tips:
+fingers.append(lm[t].y < lm[t - 2].y)
+return fingers  # 返回状态列表，例如 [1,1,0,0,0]
+def classify_number(f, lm):
+"""根据五指状态与几何关系判断数字手势"""
+cnt = sum(f)  # 统计伸直手指数量
+# 基本数字判断
+if f == [0, 1, 0, 0, 0]: return "1"  # 食指独立
+if f == [0, 1, 1, 0, 0]: return "2"  # 食指+中指
+if f == [0, 0, 1, 1, 1]: return "3"  # 食指+中指
+if f == [0, 1, 1, 1, 1]: return "4"  # 除拇指外全部伸直
+if f == [1, 1, 1, 1, 1]: return "5"  # 全部伸直
+if f == [1, 0, 0, 0, 1]: return "6"  # 拇指+小指
+# index 和 middle 距离近 并且 拇指和食指指尖接近 “捏合状态” 为“7”
+if dist(lm[index_tip], lm[middle_tip]) < 0.08 and dist(lm[thumb_tip], lm[index_tip]) < 0.08  :
+return "7"
+if f == [1, 1, 0, 0, 0]: return "8"  # 拇指+食指
+# 特殊数字判断
+# 数字9：食指弯曲，其他大多弯曲
+if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 1:
+return "9"
+# 数字10：握拳（拳头）
+if  cnt==0 :
+return "10"
+return ""  # 无法识别则返回空字符串
+# 打开电脑摄像头
+cap = cv2.VideoCapture(0)
+while True:
+ret, frame = cap.read()  # 读取一帧图像
+frame = cv2.flip(frame, 1)  # 水平翻转，符合镜像效果
+rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # 转为 RGB 给 MediaPipe 处理
+res = hands.process(rgb)  # 执行手部识别
+# 若检测到手
+if res.multi_hand_landmarks:
+for hand_lm in res.multi_hand_landmarks:
+mp_draw.draw_landmarks(frame, hand_lm, mp_hands.HAND_CONNECTIONS)  # 绘制关键点
+lm = hand_lm.landmark  # 获取 21 个关键点坐标
+f = get_finger_state(lm)  # 获取手指伸直状态
+gesture = classify_number(f, lm)  # 分类为数字手势
+# 在图像左上角显示识别出的数字
+cv2.putText(frame, gesture, (50, 100),
+cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 255, 0), 3)
+cv2.imshow("Number Gesture 1-10", frame)  # 显示画面
+# 按 ESC 退出
+if cv2.waitKey(1) & 0xFF == 27:
+break
+# 释放资源
+cap.release()
+cv2.destroyAllWindows()
+9.8 串口通信
+9.8.1 连接串口线并识别
+硬件设备和pc通过串口连接到一起。
+硬件设备上电，电脑识别串口。
+识别成功如下
+9.8.2 串口使用
+导入串口库
+import serial#串口使用头文件
+import serial#串口使用头文件
+初始化串口
+my_serial = serial.Serial('COM4', 115200)  # 根据实际情况修改串口号和波特率if not my_serial.is_open:    print("打开端口失败")    sys.exit(1)
+my_serial = serial.Serial('COM4', 115200)  # 根据实际情况修改串口号和波特率
+if not my_serial.is_open:
+print("打开端口失败")
+sys.exit(1)
+读取串口上报数据
+data = my_serial.read()
+data = my_serial.read()
+下发控制
+ser.write(要发送的数据.encode('utf-8'))或ser.write(要发送的数据.encode('ascii'))ser.write("".encode('utf-8'))
+ser.write(要发送的数据.encode('utf-8'))
+或ser.write(要发送的数据.encode('ascii'))
+ser.write("".encode('utf-8'))
+实验：通过识别的手势下发指令控制硬件
+import cv2  # 导入 OpenCV 库，用于视频处理import mediapipe as mp  # 导入 MediaPipe，用于手部检测import math  # 用于数学计算，比如求距离import serial  #导入串口处理库# 初始化 MediaPipe Hands 模块mp_hands = mp.solutions.handshands = mp_hands.Hands()  # 创建手部识别对象mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点和连接线# 定义五个手指指尖 landmark 的索引# 大拇指    实质        中指         无名指      小指thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20def dist(a, b):    # 计算两个关键点之间的直线距离    return math.hypot(a.x - b.x, a.y - b.y)def get_finger_state(lm):    # 判断每个手指是否伸直，返回 5 元列表（拇-食-中-无-小），1伸直 0弯曲    fingers = []    # 拇指判断：水平关系（x），因为拇指侧向伸直    fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)    # 其他四指判断：垂直关系（y），tip.y < pip.y 则为伸直    tips = [index_tip, middle_tip, ring_tip, pinky_tip]    for t in tips:        fingers.append(lm[t].y < lm[t - 2].y)    return fingers  # 返回状态列表，例如 [1,1,0,0,0]def classify_number(f, lm):    """根据五指状态与几何关系判断数字手势"""    cnt = sum(f)  # 统计伸直手指数量    # 基本数字判断    if f == [0, 1, 0, 0, 0]: return "1"  # 食指独立    if f == [0, 1, 1, 0, 0]: return "2"  # 食指+中指    if f == [0, 0, 1, 1, 1]: return "3"  # 食指+中指    if f == [0, 1, 1, 1, 1]: return "4"  # 除拇指外全部伸直    if f == [1, 1, 1, 1, 1]: return "5"  # 全部伸直    if f == [1, 0, 0, 0, 1]: return "6"  # 拇指+小指    # index 和 middle 距离近 并且 拇指和食指指尖接近 “捏合状态” 为“7”    if dist(lm[index_tip], lm[middle_tip]) < 0.08 and dist(lm[thumb_tip], lm[index_tip]) < 0.08  :        return "7"    if f == [1, 1, 0, 0, 0]: return "8"  # 拇指+食指    # 特殊数字判断    # 数字9：食指弯曲，其他大多弯曲    if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 1:        return "9"    # 数字10：握拳（拳头）    if  cnt==0 :        return "10"    return ""  # 无法识别则返回空字符串# 打开电脑摄像头cap = cv2.VideoCapture(0)#打开串口ser=serial.Serial('COM4',115200)while True:    ret, frame = cap.read()  # 读取一帧图像    frame = cv2.flip(frame, 1)  # 水平翻转，符合镜像效果    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # 转为 RGB 给 MediaPipe 处理    res = hands.process(rgb)  # 执行手部识别    # 若检测到手    if res.multi_hand_landmarks:        for hand_lm in res.multi_hand_landmarks:            mp_draw.draw_landmarks(frame, hand_lm, mp_hands.HAND_CONNECTIONS)  # 绘制关键点            lm = hand_lm.landmark  # 获取 21 个关键点坐标            f = get_finger_state(lm)  # 获取手指伸直状态            gesture = classify_number(f, lm)  # 分类为数字手势            # 在图像左上角显示识别出的数字            cv2.putText(frame, gesture, (50, 100),                        cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 255, 0), 3)            if gesture == '1':                ser.write('1'.encode('ascii'))            elif gesture == '2':                ser.write('2'.encode('ascii'))            elif gesture == '3':                ser.write('3'.encode('ascii'))            elif gesture == '4':                ser.write('4'.encode('ascii'))            elif gesture == '5':                ser.write('5'.encode('ascii'))            elif gesture == '6':                ser.write('6'.encode('ascii'))            elif gesture == '7':                ser.write('7'.encode('ascii'))            elif gesture == '8':                ser.write('8'.encode('ascii'))            elif gesture == '9':                ser.write('9'.encode('ascii'))            elif gesture == '0':                ser.write('0'.encode('ascii'))    cv2.imshow("Number Gesture 1-10", frame)  # 显示画面    # 按 ESC 退出    if cv2.waitKey(1) & 0xFF == 27:        break# 释放资源cap.release()cv2.destroyAllWindows()
+import cv2  # 导入 OpenCV 库，用于视频处理
+import mediapipe as mp  # 导入 MediaPipe，用于手部检测
+import math  # 用于数学计算，比如求距离
+import serial  #导入串口处理库
+# 初始化 MediaPipe Hands 模块
+mp_hands = mp.solutions.hands
+hands = mp_hands.Hands()  # 创建手部识别对象
+mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点和连接线
+# 定义五个手指指尖 landmark 的索引
+# 大拇指    实质        中指         无名指      小指
+thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20
+def dist(a, b):
+# 计算两个关键点之间的直线距离
+return math.hypot(a.x - b.x, a.y - b.y)
+def get_finger_state(lm):
+# 判断每个手指是否伸直，返回 5 元列表（拇-食-中-无-小），1伸直 0弯曲
+fingers = []
+# 拇指判断：水平关系（x），因为拇指侧向伸直
+fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)
+# 其他四指判断：垂直关系（y），tip.y < pip.y 则为伸直
+tips = [index_tip, middle_tip, ring_tip, pinky_tip]
+for t in tips:
+fingers.append(lm[t].y < lm[t - 2].y)
+return fingers  # 返回状态列表，例如 [1,1,0,0,0]
+def classify_number(f, lm):
+"""根据五指状态与几何关系判断数字手势"""
+cnt = sum(f)  # 统计伸直手指数量
+# 基本数字判断
+if f == [0, 1, 0, 0, 0]: return "1"  # 食指独立
+if f == [0, 1, 1, 0, 0]: return "2"  # 食指+中指
+if f == [0, 0, 1, 1, 1]: return "3"  # 食指+中指
+if f == [0, 1, 1, 1, 1]: return "4"  # 除拇指外全部伸直
+if f == [1, 1, 1, 1, 1]: return "5"  # 全部伸直
+if f == [1, 0, 0, 0, 1]: return "6"  # 拇指+小指
+# index 和 middle 距离近 并且 拇指和食指指尖接近 “捏合状态” 为“7”
+if dist(lm[index_tip], lm[middle_tip]) < 0.08 and dist(lm[thumb_tip], lm[index_tip]) < 0.08  :
+return "7"
+if f == [1, 1, 0, 0, 0]: return "8"  # 拇指+食指
+# 特殊数字判断
+# 数字9：食指弯曲，其他大多弯曲
+if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 1:
+return "9"
+# 数字10：握拳（拳头）
+if  cnt==0 :
+return "10"
+return ""  # 无法识别则返回空字符串
+# 打开电脑摄像头
+cap = cv2.VideoCapture(0)
+#打开串口
+ser=serial.Serial('COM4',115200)
+while True:
+ret, frame = cap.read()  # 读取一帧图像
+frame = cv2.flip(frame, 1)  # 水平翻转，符合镜像效果
+rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)  # 转为 RGB 给 MediaPipe 处理
+res = hands.process(rgb)  # 执行手部识别
+# 若检测到手
+if res.multi_hand_landmarks:
+for hand_lm in res.multi_hand_landmarks:
+mp_draw.draw_landmarks(frame, hand_lm, mp_hands.HAND_CONNECTIONS)  # 绘制关键点
+lm = hand_lm.landmark  # 获取 21 个关键点坐标
+f = get_finger_state(lm)  # 获取手指伸直状态
+gesture = classify_number(f, lm)  # 分类为数字手势
+# 在图像左上角显示识别出的数字
+cv2.putText(frame, gesture, (50, 100),
+cv2.FONT_HERSHEY_SIMPLEX, 3, (0, 255, 0), 3)
+if gesture == '1':
+ser.write('1'.encode('ascii'))
+elif gesture == '2':
+ser.write('2'.encode('ascii'))
+elif gesture == '3':
+ser.write('3'.encode('ascii'))
+elif gesture == '4':
+ser.write('4'.encode('ascii'))
+elif gesture == '5':
+ser.write('5'.encode('ascii'))
+elif gesture == '6':
+ser.write('6'.encode('ascii'))
+elif gesture == '7':
+ser.write('7'.encode('ascii'))
+elif gesture == '8':
+ser.write('8'.encode('ascii'))
+elif gesture == '9':
+ser.write('9'.encode('ascii'))
+elif gesture == '0':
+ser.write('0'.encode('ascii'))
+cv2.imshow("Number Gesture 1-10", frame)  # 显示画面
+# 按 ESC 退出
+if cv2.waitKey(1) & 0xFF == 27:
+break
+# 释放资源
+cap.release()
+cv2.destroyAllWindows()
+9.9. 置信度&镜像翻转
+import cv2  # 导入 OpenCV，用于摄像头读取、画图等功能import mediapipe as mp  # 导入 MediaPipe，用于手部21个关键点检测import math  # 数学库，用于计算两点距离import serial  # 串口对接import sys  # 系统函数# -------------------------------# 初始化 MediaPipe 组件# -------------------------------mp_hands = mp.solutions.hands  # Hands 模块入口hands = mp_hands.Hands(  # 创建手部识别对象（默认配置即可）    static_image_mode=False,    max_num_hands=1,    min_detection_confidence=0.7,    min_tracking_confidence=0.7)mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点连线# 十六进制串口指令模板，用来控制机械臂。CONTROL_ROBOTIC_ARM_GRAB_DATA = "555505060{}0100"# -------------------------------# MediaPipe 关键点编号（固定）## 手部一共有 21 个关键点：# 0   = 手腕（wrist）# 1-4 = 拇指从根到指尖# 5-8 = 食指从根到指尖# 9-12 = 中指# 13-16 = 无名指# 17-20 = 小指# -------------------------------# 分别对应五根手指的指尖 landmark 索引# 拇指      食指          中指       无名指       小拇指thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20# ---------------------------------------# 计算两个 landmark 点之间的直线距离# a、b 是 21 个关键点之一（包含 x,y,z）# ---------------------------------------def dist(a, b):    # math.hypot(dx, dy) 等价 sqrt(dx*dx + dy*dy)    return math.hypot(a.x - b.x, a.y - b.y)# --------------------------------------------------------# 获取五根手指的伸直/弯曲状态，返回 5 个数（1=伸直，0=弯曲）# 参数 lm = 21 个关键点列表# --------------------------------------------------------def get_finger_state(lm):    fingers = []    # -------------------------    # 判断拇指是否伸直    #    # 拇指是水平伸展的，判断 x 坐标即可：    # 人右手：拇指伸直时 x_tip < x_pip    # -------------------------    fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)    # -------------------------    # 判断其他四指：食指、中指、无名指、小指    #    # 这些手指是垂直向上伸直，    # 所以用 y 坐标判断：    #   指尖 y < 第二关节 y  → 手指伸直    #    # 因为图像坐标 y 越小越靠上    # -------------------------    tips = [index_tip, middle_tip, ring_tip, pinky_tip]    for t in tips:        # t     = 指尖        # t - 2 = 该指向下数第二个关节（PIP 关节）        fingers.append(lm[t].y < lm[t - 2].y)    return fingers  # 返回例如 [1,1,0,0,0]# -------------------------------------------------------# 根据手指伸直情况 + 关键点距离 判断 1~10 手势数字# f  = 5 个手指状态 [拇指, 食指, 中指, 无名指, 小指]# lm = 21 个关键点，用于几何位置辅助判断# -------------------------------------------------------def classify_number(f, lm):    cnt = sum(f)  # 有多少根手指伸直（1 = 伸直）    # ------------- 基础判断（常规数字）--------------    if f == [0, 1, 0, 0, 0]:        return "1"  # 食指独立    if f == [0, 1, 1, 0, 0]:        return "2"  # 食 + 中，和平手势 ✌    # -------------------------------------------------    # 数字 3 和 7 特别容易混淆：    # 3：拇指 + 食指 + 中指 伸直    # 7：食指 + 中指 贴得很近（接近并拢）    #   → 用指尖之间的距离判断    # -------------------------------------------------    if f == [1, 1, 1, 0, 0]:        # 如果食指中指距离 < 0.08，说明两指几乎并拢 → 7        if dist(lm[index_tip], lm[middle_tip]) < 0.08:            return "7"        return "3"  # 否则就是 3    if f == [0, 1, 1, 1, 1]:        return "4"  # 除拇指外全部伸直    if f == [1, 1, 1, 1, 1]:        return "5"  # 五指全伸 = 数字 5    if f == [1, 0, 0, 0, 1]:        return "6"  # 拇指 + 小指（电话手势 ）    if f == [1, 1, 0, 0, 0]:        return "8"  # 拇指 + 食指（比“八”）    # ----------------- 特殊数字判断 ------------------    # 数字 9：食指弯，其它大部分也弯，像钩    if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 0:        return "9"    # 数字 10：拳头（没有手指伸直）    if cnt == 0:        return "10"    return "0"  # 无法识别则返回空字符串# -----------------------------# 打开摄像头，0 = 默认摄像头# -----------------------------cap = cv2.VideoCapture(0)# 初始化串口：根据自己实际的串口号以及波特率填写ser = serial.Serial("COM4", 115200)# 判断端口是否打开成功if not ser.isOpen():    print("设备连接失败...")    sys.exit(1)# 记录上次的手势，和下一次比较。若是相同手势则不发送给设备last_gesture = ""while cap.isOpened():    # ret表示是否读取一帧图像 frame读取到的图像    ret, frame = cap.read()    if not ret:        continue    # 将图像由BGR转换为RGB    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)    # 图像检测    results = hands.process(rgb_frame)    if results.multi_hand_landmarks:        for hand_landmarks in results.multi_hand_landmarks:            # 绘制关键点和连接线            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)            # 检测手势的置信度            if results.multi_handedness:                # 检测左手还是右手                hand_label = results.multi_handedness[0].classification[0].label                # 检测置信度                hand_score = results.multi_handedness[0].classification[0].score                # 处理置信度高于70%的情况                if hand_score > 0.7:                    # 获取手指状态                    finger_status = get_finger_state(hand_landmarks.landmark)                    # 识别手势                    gesture = classify_number(finger_status, hand_landmarks.landmark)                    # 显示识别结果和置信度                    cv2.putText(frame, f"Gesture: {gesture}", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)                    cv2.putText(frame, f"Confidence: {hand_score:.2f}", (50, 100), cv2.FONT_HERSHEY_SIMPLEX, 1,                                (0, 255, 0), 2)                    # 当手势识别和上一次不同时才发送给设备                    if gesture == last_gesture:                        continue                    last_gesture = gesture                    if gesture == '1':                        ser.write('1'.encode('ascii'))                    elif gesture == '2':                        ser.write('2'.encode('ascii'))                    elif gesture == '3':                        ser.write('3'.encode('ascii'))                    elif gesture == '4':                        ser.write('4'.encode('ascii'))                    elif gesture == '5':                        ser.write('5'.encode('ascii'))                    elif gesture == '6':                        ser.write('6'.encode('ascii'))                    elif gesture == '7':                        ser.write('7'.encode('ascii'))                    elif gesture == '8':                        ser.write('8'.encode('ascii'))                    elif gesture == '9':                        ser.write('9'.encode('ascii'))                    elif gesture == '0':                        ser.write('0'.encode('ascii'))                else:                    # 置信度不够                    cv2.putText(frame, "Gesture: Unknown (Low Confidence)", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1,                                (0, 0, 255), 2)            else:                # 显示识别结果                cv2.putText(frame, f"recognition err:", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)    # 显示图像    cv2.imshow("Hand Gesture", frame)    # 按”q“退出    if cv2.waitKey(1) & 0xFF == ord('q'):        breakcap.release()cv2.destroyAllWindows()
+import cv2  # 导入 OpenCV，用于摄像头读取、画图等功能
+import mediapipe as mp  # 导入 MediaPipe，用于手部21个关键点检测
+import math  # 数学库，用于计算两点距离
+import serial  # 串口对接
+import sys  # 系统函数
+# -------------------------------
+# 初始化 MediaPipe 组件
+# -------------------------------
+mp_hands = mp.solutions.hands  # Hands 模块入口
+hands = mp_hands.Hands(  # 创建手部识别对象（默认配置即可）
+static_image_mode=False,
+max_num_hands=1,
+min_detection_confidence=0.7,
+min_tracking_confidence=0.7
+)
+mp_draw = mp.solutions.drawing_utils  # 用于绘制关键点连线
+# 十六进制串口指令模板，用来控制机械臂。
+CONTROL_ROBOTIC_ARM_GRAB_DATA = "555505060{}0100"
+# -------------------------------
+# MediaPipe 关键点编号（固定）
+#
+# 手部一共有 21 个关键点：
+# 0   = 手腕（wrist）
+# 1-4 = 拇指从根到指尖
+# 5-8 = 食指从根到指尖
+# 9-12 = 中指
+# 13-16 = 无名指
+# 17-20 = 小指
+# -------------------------------
+# 分别对应五根手指的指尖 landmark 索引
+# 拇指      食指          中指       无名指       小拇指
+thumb_tip, index_tip, middle_tip, ring_tip, pinky_tip = 4, 8, 12, 16, 20
+# ---------------------------------------
+# 计算两个 landmark 点之间的直线距离
+# a、b 是 21 个关键点之一（包含 x,y,z）
+# ---------------------------------------
+def dist(a, b):
+# math.hypot(dx, dy) 等价 sqrt(dx*dx + dy*dy)
+return math.hypot(a.x - b.x, a.y - b.y)
+# --------------------------------------------------------
+# 获取五根手指的伸直/弯曲状态，返回 5 个数（1=伸直，0=弯曲）
+# 参数 lm = 21 个关键点列表
+# --------------------------------------------------------
+def get_finger_state(lm):
+fingers = []
+# -------------------------
+# 判断拇指是否伸直
+#
+# 拇指是水平伸展的，判断 x 坐标即可：
+# 人右手：拇指伸直时 x_tip < x_pip
+# -------------------------
+fingers.append(lm[thumb_tip].x < lm[thumb_tip - 1].x)
+# -------------------------
+# 判断其他四指：食指、中指、无名指、小指
+#
+# 这些手指是垂直向上伸直，
+# 所以用 y 坐标判断：
+#   指尖 y < 第二关节 y  → 手指伸直
+#
+# 因为图像坐标 y 越小越靠上
+# -------------------------
+tips = [index_tip, middle_tip, ring_tip, pinky_tip]
+for t in tips:
+# t     = 指尖
+# t - 2 = 该指向下数第二个关节（PIP 关节）
+fingers.append(lm[t].y < lm[t - 2].y)
+return fingers  # 返回例如 [1,1,0,0,0]
+# -------------------------------------------------------
+# 根据手指伸直情况 + 关键点距离 判断 1~10 手势数字
+# f  = 5 个手指状态 [拇指, 食指, 中指, 无名指, 小指]
+# lm = 21 个关键点，用于几何位置辅助判断
+# -------------------------------------------------------
+def classify_number(f, lm):
+cnt = sum(f)  # 有多少根手指伸直（1 = 伸直）
+# ------------- 基础判断（常规数字）--------------
+if f == [0, 1, 0, 0, 0]:
+return "1"  # 食指独立
+if f == [0, 1, 1, 0, 0]:
+return "2"  # 食 + 中，和平手势 ✌
+# -------------------------------------------------
+# 数字 3 和 7 特别容易混淆：
+# 3：拇指 + 食指 + 中指 伸直
+# 7：食指 + 中指 贴得很近（接近并拢）
+#   → 用指尖之间的距离判断
+# -------------------------------------------------
+if f == [1, 1, 1, 0, 0]:
+# 如果食指中指距离 < 0.08，说明两指几乎并拢 → 7
+if dist(lm[index_tip], lm[middle_tip]) < 0.08:
+return "7"
+return "3"  # 否则就是 3
+if f == [0, 1, 1, 1, 1]:
+return "4"  # 除拇指外全部伸直
+if f == [1, 1, 1, 1, 1]:
+return "5"  # 五指全伸 = 数字 5
+if f == [1, 0, 0, 0, 1]:
+return "6"  # 拇指 + 小指（电话手势 ）
+if f == [1, 1, 0, 0, 0]:
+return "8"  # 拇指 + 食指（比“八”）
+# ----------------- 特殊数字判断 ------------------
+# 数字 9：食指弯，其它大部分也弯，像钩
+if (lm[index_tip].y >= lm[index_tip - 2].y) and cnt == 0:
+return "9"
+# 数字 10：拳头（没有手指伸直）
+if cnt == 0:
+return "10"
+return "0"  # 无法识别则返回空字符串
+# -----------------------------
+# 打开摄像头，0 = 默认摄像头
+# -----------------------------
+cap = cv2.VideoCapture(0)
+# 初始化串口：根据自己实际的串口号以及波特率填写
+ser = serial.Serial("COM4", 115200)
+# 判断端口是否打开成功
+if not ser.isOpen():
+print("设备连接失败...")
+sys.exit(1)
+# 记录上次的手势，和下一次比较。若是相同手势则不发送给设备
+last_gesture = ""
+while cap.isOpened():
+# ret表示是否读取一帧图像 frame读取到的图像
+ret, frame = cap.read()
+if not ret:
+continue
+# 将图像由BGR转换为RGB
+rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+# 图像检测
+results = hands.process(rgb_frame)
+if results.multi_hand_landmarks:
+for hand_landmarks in results.multi_hand_landmarks:
+# 绘制关键点和连接线
+mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+# 检测手势的置信度
+if results.multi_handedness:
+# 检测左手还是右手
+hand_label = results.multi_handedness[0].classification[0].label
+# 检测置信度
+hand_score = results.multi_handedness[0].classification[0].score
+# 处理置信度高于70%的情况
+if hand_score > 0.7:
+# 获取手指状态
+finger_status = get_finger_state(hand_landmarks.landmark)
+# 识别手势
+gesture = classify_number(finger_status, hand_landmarks.landmark)
+# 显示识别结果和置信度
+cv2.putText(frame, f"Gesture: {gesture}", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+cv2.putText(frame, f"Confidence: {hand_score:.2f}", (50, 100), cv2.FONT_HERSHEY_SIMPLEX, 1,
+(0, 255, 0), 2)
+# 当手势识别和上一次不同时才发送给设备
+if gesture == last_gesture:
+continue
+last_gesture = gesture
+if gesture == '1':
+ser.write('1'.encode('ascii'))
+elif gesture == '2':
+ser.write('2'.encode('ascii'))
+elif gesture == '3':
+ser.write('3'.encode('ascii'))
+elif gesture == '4':
+ser.write('4'.encode('ascii'))
+elif gesture == '5':
+ser.write('5'.encode('ascii'))
+elif gesture == '6':
+ser.write('6'.encode('ascii'))
+elif gesture == '7':
+ser.write('7'.encode('ascii'))
+elif gesture == '8':
+ser.write('8'.encode('ascii'))
+elif gesture == '9':
+ser.write('9'.encode('ascii'))
+elif gesture == '0':
+ser.write('0'.encode('ascii'))
+else:
+# 置信度不够
+cv2.putText(frame, "Gesture: Unknown (Low Confidence)", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1,
+(0, 0, 255), 2)
+else:
+# 显示识别结果
+cv2.putText(frame, f"recognition err:", (50, 50), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+# 显示图像
+cv2.imshow("Hand Gesture", frame)
+# 按”q“退出
+if cv2.waitKey(1) & 0xFF == ord('q'):
+break
+cap.release()
+cv2.destroyAllWindows()
+简历描述
+a.
+项目描述:基于OpenCV与MediaPipe的高精度实时手势识别系统，通过串口向STM32发送控制指令，生成多路PWM信号，实现对机械手的精准抓取与释放控制。
+主要功能:通过摄像头采集手部动作，采用OpenCV与MediaPipe实现高精度实时手势识别，通过串口将控制指令传输至STM32驱动端，生成PWM信号驱动机械手执行动作（通过串口下发至STM32驱动机械手同步手势），并实时反馈电压等状态数据，构建“感知-决策-执行”闭环。其主要实现功能如下：
+基于OpenCV与MediaPipe实现实时手势识别与分类，完成视觉感知与指令生成。
+STM32解析串口指令，输出PWM信号实现机械手精准控制，并上报电压等状态信息。
+b.
+项目描述:基于OpenCV与MediaPipe的高精度实时手势识别系统，通过串口向STM32发送控制指令，生成多路PWM信号，实现对机械手的精准抓取与释放控制。
+主要功能:
+通过摄像头采集手部动作，基于OpenCV与MediaPipe实现实时手势识别与分类，完成视觉感知与指令生成。
+STM32解析串口指令，输出PWM信号实现机械手精准控制，并上报电压等状态信息。
+复试：
+1.介绍一下你这个手势控制机械手项目的整体架构和实现流程。2.项目中上位机和下位机是如何通信的？串口通信协议是怎样的？3.为什么选用 MediaPipe 做手势识别，而不是其他深度学习模型？4.OpenCV 在项目中具体做了哪些图像处理工作？5.你是如何将识别到的手势转化为控制指令的？6.STM32 在项目中承担什么功能？如何驱动舵机 / 机械手？7.PWM 信号是如何控制机械手角度和动作的？8.项目中遇到的最大技术难点是什么？你是如何解决的？9.系统实时性如何保证？有做过哪些优化？10.如果手势识别出现误判，你是如何处理和提高鲁棒性的？11.上位机软件是用什么语言开发的？程序结构是怎样的？12.项目中有没有用到多线程？为什么？13.这套系统可以应用在哪些实际场景？有什么扩展可能？14.如果让你重新做一遍这个项目，你会在哪些方面改进？15.你在项目中具体负责哪些工作？学到了哪些专业知识与能力？
+1.介绍一下你这个手势控制机械手项目的整体架构和实现流程。
+2.项目中上位机和下位机是如何通信的？串口通信协议是怎样的？
+3.为什么选用 MediaPipe 做手势识别，而不是其他深度学习模型？
+4.OpenCV 在项目中具体做了哪些图像处理工作？
+5.你是如何将识别到的手势转化为控制指令的？
+6.STM32 在项目中承担什么功能？如何驱动舵机 / 机械手？
+7.PWM 信号是如何控制机械手角度和动作的？
+8.项目中遇到的最大技术难点是什么？你是如何解决的？
+9.系统实时性如何保证？有做过哪些优化？
+10.如果手势识别出现误判，你是如何处理和提高鲁棒性的？
+11.上位机软件是用什么语言开发的？程序结构是怎样的？
+12.项目中有没有用到多线程？为什么？
+13.这套系统可以应用在哪些实际场景？有什么扩展可能？
+14.如果让你重新做一遍这个项目，你会在哪些方面改进？
+15.你在项目中具体负责哪些工作？学到了哪些专业知识与能力？

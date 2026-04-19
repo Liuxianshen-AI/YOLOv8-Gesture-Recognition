@@ -1,0 +1,32 @@
+# 虚拟环境
+.venv/
+env/
+venv/
+
+# 训练结果和模型
+runs/
+models/
+*.pt
+*.onnx
+*.engine
+
+# 数据集和缓存
+data/raw/
+data/gesture_dataset/labels/*.cache
+data/gesture_yolo.db
+
+# IDE 和编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志和临时文件
+*.log
+*.tmp
+*.temp

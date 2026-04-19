@@ -1,0 +1,13 @@
+path: data/gesture_dataset
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: 666
+  1: digit0
+  2: digit1
+  3: digit4
+  4: digit5
+  5: ok
+  6: victory
